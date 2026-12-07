@@ -57,7 +57,7 @@ function bon_testy_maile_tresc(array $k, PDO $pdo): array {
     $html = bon_powiadom_html_dane($kBez, 'Zlecono zwrot ' . bon_kwota_pl(580) . ' – EWA-HTAH-4PPG', $d);
     $t('HTML zapasowy: kwota, numer bonu, „Zlecił” – „Bartek”, przycisk „Otwórz bon w panelu”, pełne UUID',
         str_contains($html, "5,80{$nb}zł") && str_contains($html, 'EWA-HTAH-4PPG') && str_contains($html, 'Zlecił') && str_contains($html, 'Bartek')
-        && str_contains($html, 'panel-bonow?nr=EWA-HTAH-4PPG') && str_contains($html, $uuid) && str_contains($html, 'System bonów'), substr($html, 0, 300));
+        && str_contains($html, 'panel-bonow?nr=EWA-HTAH-4PPG') && str_contains($html, $uuid) && str_contains($html, 'Powiadomienie ze strony'), substr($html, 0, 300));
 
     // szablon frontu: bloki powtarzane i znikające, wartości escapowane, bez znaczników
     $tpl = $k['_katalog'] . '/mail-powiadomienie-test.tpl';
@@ -88,7 +88,7 @@ function bon_testy_maile_tresc(array $k, PDO $pdo): array {
     file_put_contents($tpl, '<h1>{{TEMAT}}</h1><p>{{CO}}</p><!--POLA--><b>{{ETYKIETA}}</b><!--/POLA--><p>{{DALEJ}}</p>');
     $h5 = bon_powiadom_html_dane($kTpl, 'Literówka', ['co' => 'Coś.', 'pola' => [['A', 'B']], 'dalej' => 'X.']);
     $t('szablon frontu (Front 2 pkt 5): nieznany znacznik bloku (<!--POLA-->) → HTML zapasowy (pole w tabelce), bez znaczników',
-        !str_contains($h5, '<!--POLA-->') && !str_contains($h5, '{{') && str_contains($h5, 'System bonów') && str_contains($h5, '>A</td>'), substr($h5, 0, 200));
+        !str_contains($h5, '<!--POLA-->') && !str_contains($h5, '{{') && str_contains($h5, 'Powiadomienie ze strony') && str_contains($h5, '>A</td>'), substr($h5, 0, 200));
     @unlink($tpl);
 
     $dN = ['co' => 'x', 'pola' => [['Zamówienie Easytools', '309374864']], 'drobny' => [['Zamówienie Easytools', '309374864'], ['Transakcja', $uuid]]];

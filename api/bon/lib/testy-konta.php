@@ -78,7 +78,13 @@ function bon_testy_konta(array $k, PDO $pdo): array {
     $cE2 = $loguj($kBaza, 'ewa', (string)$odp['haslo_tymczasowe'])[2];
     bon_panel_konta($kBaza, $pdo, bon_panel_sesja($kBaza, $pdo, $cE2['wartosc']), ['akcja' => 'zmien-haslo', 'stare' => (string)$odp['haslo_tymczasowe'], 'nowe' => 'nowe-haslo-ewy-1'], $cE2['wartosc']);
     $cE3 = $loguj($kBaza, 'ewa', 'nowe-haslo-ewy-1', true)[2];
+    $urzE = (string)($cE3['urzadzenie']['wartosc'] ?? '');
+    $urzEPrzed = bon_panel_urzadzenie_id($kBaza, $pdo, $urzE, 'ewa', bon_teraz());
     bon_panel_konta($kBaza, $pdo, $sAdmin, ['akcja' => 'wyloguj-wszedzie', 'login' => 'ewa'], $cAdmin['wartosc']);
+    // #409: zaufane urządzenie jest związane z wersją hasła – „Wyloguj wszędzie” (i reset hasła) odbiera mu zaufanie
+    $urzEPo = bon_panel_urzadzenie_id($kBaza, $pdo, $urzE, 'ewa', bon_teraz());
+    $t('#409: „Wyloguj ze wszystkich urządzeń” odbiera zaufanie urządzeniu (konta w bazie, wersja hasła)', $urzEPrzed !== null && $urzEPo === null,
+        json_encode([$urzEPrzed !== null, $urzEPo !== null]));
     $t('„Wyloguj ze wszystkich urządzeń”: obie sesje Ewy nieważne, sesja admina działa',
         bon_panel_sesja($kBaza, $pdo, $cE2['wartosc']) === null && bon_panel_sesja($kBaza, $pdo, $cE3['wartosc']) === null && bon_panel_sesja($kBaza, $pdo, $cAdmin['wartosc']) !== null);
     $ileSesji = (int)$pdo->query("SELECT COUNT(*) FROM $tabS WHERE login = 'ewa'")->fetchColumn();

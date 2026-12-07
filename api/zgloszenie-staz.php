@@ -3,12 +3,15 @@
 // Działa TYLKO na produkcji (OVH, PHP). Netlify (wersja testowa) PHP nie uruchamia.
 //
 // 1. zapis do MySQL na hostingu OVH (osobna baza, tabela zgloszenia_staz – plan/staz-zgloszenia.sql),
-// 2. mail o zgłoszeniu do adresów z konfiguracji,
-// 3. gdy baza nie odpowiada: zapis awaryjny do CSV obok konfiguracji (zgłoszenie nie przepada),
-// 4. przekierowanie 303 na /szkolenia-pabianice/dziekujemy (działa bez JavaScriptu).
+// 2. gdy baza nie odpowiada: zapis awaryjny do CSV obok konfiguracji (zgłoszenie nie przepada),
+// 3. przekierowanie 303 na /szkolenia-pabianice/dziekujemy (działa bez JavaScriptu),
+// 4. DOPIERO POTEM mail o zgłoszeniu do adresów z konfiguracji – tą samą drogą co maile bonów (Mailjet + zapas SMTP OVH,
+//    wynik w dzienniku log.php; #433, lib: api/bon/lib/formularze.php). Gdy zgłoszenie jest już zapisane, odpowiedź idzie do
+//    przeglądarki przed wysyłką (fastcgi_finish_request), więc mail nie wydłuża czekania i nie może zepsuć zapisu.
 //
 // Hasła i adresy NIE są w repo (kod trafia do publicznego ewa-gabinet-www): plik konfiguracji leży POZA katalogiem
-// strony – na OVH obok astro-www: <katalog domowy>/konfig/staz.php (wzór: plan/konfig-staz.przyklad.php).
+// strony – na OVH obok astro-www: <katalog domowy>/konfig/formularze.php (Bartek 28.11; do końca okresu przejściowego
+// także stara nazwa konfig/staz.php; wzór: plan/konfig-formularze.przyklad.php). Klucze Mailjeta i SMTP są w konfig/bony.php.
 // Git OVH zarządza tylko astro-www, więc plik wgrany raz po FTP zostaje przy każdej wrzucie.
 
 declare(strict_types=1);
@@ -16,23 +19,25 @@ declare(strict_types=1);
 const STRONA_DZIEKUJEMY = '/szkolenia-pabianice/dziekujemy';
 const STRONA_FORMULARZA = '/szkolenia-pabianice/staz-podologiczny#zgloszenie';
 
-$konfigPlik = dirname(__DIR__, 2) . '/konfig/staz.php';
-
 // formularz z JS (motion.ts) wysyła w tle i prosi o JSON – błędy wracają pod pola, wpisane dane zostają (2026-11-19)
 $json = stripos((string)($_SERVER['HTTP_ACCEPT'] ?? ''), 'application/json') !== false;
 
-function odpowiedzJson(int $kod, array $dane): void {
+function odpowiedzJson(int $kod, array $dane, bool $koniec = true): void {
     http_response_code($kod);
     header('Content-Type: application/json; charset=utf-8');
     header('X-Robots-Tag: noindex');
     echo json_encode($dane, JSON_UNESCAPED_UNICODE);
-    exit;
+    if ($koniec) exit;
 }
-function sukces(): void {
+// $koniec = false: odpowiedź wysłana, skrypt działa dalej (wysyłka maila po fastcgi_finish_request)
+function sukces(bool $koniec = true): void {
     global $json;
-    if ($json) odpowiedzJson(200, ['ok' => true, 'dalej' => STRONA_DZIEKUJEMY]);
+    if ($json) {
+        odpowiedzJson(200, ['ok' => true, 'dalej' => STRONA_DZIEKUJEMY], $koniec);
+        return;
+    }
     header('Location: ' . STRONA_DZIEKUJEMY, true, 303);
-    exit;
+    if ($koniec) exit;
 }
 
 // strona błędu bez JS (PHP nie zna Astro ani kontakt.yaml): kolory jak w src/styles/tokens.css, numer = telefon „podologia”
@@ -92,6 +97,9 @@ $d = [
     'wiadomosc' => pole('wiadomosc', 1000),
     'zgoda_kontakt' => isset($_POST['zgoda_kontakt']),
     'zgoda_terminy' => isset($_POST['zgoda_terminy']),
+    // #541: skąd wie o stażu (opcje.skad w src/data/staz.ts) i źródło wejścia „source/medium/campaign/content” (motion.ts)
+    'skad' => wybor('skad', ['facebook', 'instagram', 'google', 'bur', 'polecenie', 'hurtownia', 'gabinet', 'inne']),
+    'wejscie' => preg_match('#^[a-z0-9._\-]{1,40}(/[a-z0-9._\-]{0,40}){0,3}$#', (string)($_POST['wejscie'] ?? '')) ? (string)$_POST['wejscie'] : '',
 ];
 
 // te same reguły i teksty co w motion.ts (formularz stażu); telefon: 9–15 cyfr, poza cyframi tylko spacje + - ( )
@@ -108,29 +116,74 @@ if ($d['termin'] === '') $d['termin'] = 'kolejny';
 if (!$d['zgoda_kontakt']) $bledy['zgoda_kontakt'] = 'Zaznacz zgodę – bez niej nie możemy się odezwać.';
 if ($bledy) blad(422, 'Popraw zaznaczone pola.', $bledy);
 
-if (!is_file($konfigPlik)) blad(500, 'Formularz nie jest jeszcze skonfigurowany. Zadzwoń: 603 129 364.');
-$k = require $konfigPlik;
+// konfig: konfig/formularze.php, w okresie przejściowym konfig/staz.php (#433); STAZ_KONFIG = testy
+$lib = __DIR__ . '/bon/lib/formularze.php';
+if (!is_file($lib)) {
+    error_log('zgloszenie-staz: brak api/bon/lib/formularze.php w paczce');
+    blad(500, 'Formularz nie jest jeszcze skonfigurowany. Zadzwoń: 603 129 364.');
+}
+require_once $lib;
+$wybor = formularze_konfig_plik(getenv('STAZ_KONFIG') ?: null, dirname(__DIR__, 2));
+if ($wybor['plik'] === null) {
+    $opis = formularze_brak_konfigu_tekst($wybor['szukano']);
+    error_log($opis);
+    // ślad także w dzienniku log.php (jeśli konfig bonów jest) – którego pliku szukał formularz
+    if ($kb = formularze_konfig_bonow()) bon_zdarzenie($kb, 'formularz-konfig', ['formularz' => 'staz', 'blad' => $opis]);
+    blad(500, 'Formularz nie jest jeszcze skonfigurowany. Zadzwoń: 603 129 364.');
+}
+$konfigPlik = $wybor['plik'];
+// plik bez „return [...]”, z błędem składni albo rzucający wyjątek – jak brak konfigu, ZANIM cokolwiek zapiszemy (przegląd #436 pkt 3)
+try {
+    $k = require $konfigPlik;
+    $bladKonfigu = is_array($k) ? null : 'nie zwraca tablicy';
+} catch (Throwable $e) {
+    $k = null;
+    $bladKonfigu = 'błąd w pliku (' . get_class($e) . ', linia ' . $e->getLine() . ')';
+}
+if ($bladKonfigu !== null) {
+    error_log('zgloszenie-staz: ' . basename($konfigPlik) . ' – ' . $bladKonfigu);
+    if ($kb = formularze_konfig_bonow()) bon_zdarzenie($kb, 'formularz-konfig', ['formularz' => 'staz', 'blad' => basename($konfigPlik) . ' – ' . $bladKonfigu]);
+    blad(500, 'Formularz nie jest jeszcze skonfigurowany. Zadzwoń: 603 129 364.');
+}
 
 // --- 1. baza ---
 $zapisanoWBazie = false;
+$nrWBazie = null; // numer wiersza – drobny druk powiadomienia (#433)
 // pusty db_dsn = bez bazy (Bartek 2026-11-18: start na mailu + CSV, baza dopięta później) – bez czekania na nieudane połączenie
 if (!empty($k['db_dsn'])) try {
     $pdo = new PDO($k['db_dsn'], $k['db_uzytkownik'], $k['db_haslo'], [
         PDO::ATTR_ERRMODE => PDO::ERRMODE_EXCEPTION,
         PDO::ATTR_TIMEOUT => 5,
     ]);
-    $sql = 'INSERT INTO zgloszenia_staz (imie, telefon, email, miejscowosc, kurs, kurs_opis, zajecie, zabiegi, dofinansowanie, termin, wiadomosc, zgoda_kontakt, zgoda_terminy, zrodlo)
-            VALUES (:imie, :telefon, :email, :miejscowosc, :kurs, :kurs_opis, :zajecie, :zabiegi, :dofinansowanie, :termin, :wiadomosc, :zgoda_kontakt, :zgoda_terminy, :zrodlo)';
-    $st = $pdo->prepare($sql);
-    foreach ($d as $pole => $wartosc) {
-        // zgody jako 0/1 (TINYINT w MySQL)
-        is_bool($wartosc) ? $st->bindValue(':' . $pole, (int)$wartosc, PDO::PARAM_INT) : $st->bindValue(':' . $pole, $wartosc, PDO::PARAM_STR);
+    // kolumny = klucze $d + zrodlo; #541: skad i wejscie dochodzą migracją (plan/staz-zgloszenia-541.sql). Dopóki jej nie ma na OVH,
+    // zapis idzie bez nich (odpowiedź i źródło są wtedy w mailu i w dzienniku), zamiast spadać do CSV awaryjnego.
+    $wstaw = static function (array $pola) use ($pdo): void {
+        $kol = array_merge(array_keys($pola), ['zrodlo']);
+        $st = $pdo->prepare('INSERT INTO zgloszenia_staz (' . implode(', ', $kol) . ') VALUES (:' . implode(', :', $kol) . ')');
+        foreach ($pola as $pole => $wartosc) {
+            // zgody jako 0/1 (TINYINT w MySQL)
+            is_bool($wartosc) ? $st->bindValue(':' . $pole, (int)$wartosc, PDO::PARAM_INT) : $st->bindValue(':' . $pole, $wartosc, PDO::PARAM_STR);
+        }
+        $st->bindValue(':zrodlo', 'ewa-gabinet.pl/staz');
+        $st->execute();
+    };
+    try {
+        $wstaw($d);
+    } catch (PDOException $e) {
+        // MySQL: 42S22 „Unknown column”; SQLite (testy): „has no column named”
+        if (!preg_match('/unknown column|no column named/i', $e->getMessage())) throw $e;
+        $wstaw(array_diff_key($d, ['skad' => 1, 'wejscie' => 1]));
+        error_log('zgloszenie-staz: brak kolumn skad/wejscie w zgloszenia_staz – uruchom plan/staz-zgloszenia-541.sql');
+        $brakKolumn541 = true;
     }
-    $st->bindValue(':zrodlo', 'ewa-gabinet.pl/staz');
-    $st->execute();
     $zapisanoWBazie = true;
+    $nrWBazie = (string)$pdo->lastInsertId();
 } catch (Throwable $e) {
     error_log('zgloszenie-staz: baza niedostępna – ' . $e->getMessage());
+}
+// #541: ślad w dzienniku log.php, że migracja kolumn czeka (bez danych kandydatki)
+if (!empty($brakKolumn541) && ($kb541 = formularze_konfig_bonow())) {
+    try { bon_zdarzenie($kb541, 'formularz-konfig', ['formularz' => 'staz', 'blad' => 'brak kolumn skad/wejscie – plan/staz-zgloszenia-541.sql']); } catch (Throwable) {}
 }
 
 // --- 3. zapis awaryjny (CSV obok konfiguracji, poza katalogiem strony) ---
@@ -151,38 +204,74 @@ if (!$zapisanoWBazie) {
     }
 }
 
-// --- 2. mail ---
-$etykiety = [
-    'kurs' => ['tak' => 'ukończyła kurs', 'w-trakcie' => 'w trakcie kursu/studiów', 'nie' => 'bez kursu'],
-    'dofinansowanie' => ['kfs' => 'KFS', 'bur-region' => 'projekt regionalny BUR', 'sama' => 'płaci sama', 'nie-wiem' => 'nie wie'],
-];
-$linie = [
-    'Nowe zgłoszenie na staż podologiczny' . ($zapisanoWBazie ? '' : (empty($k['db_dsn']) ? ' (zapis w CSV – baza jeszcze niepodłączona)' : ' (UWAGA: baza nie odpowiedziała – zapis w CSV awaryjnym)')),
-    '',
-    'Imię: ' . $d['imie'],
-    'Telefon: ' . $d['telefon'],
-    'E-mail: ' . $d['email'],
-    'Miejscowość: ' . $d['miejscowosc'],
-    'Kurs podologiczny: ' . ($etykiety['kurs'][$d['kurs']] ?? '') . ($d['kurs_opis'] !== '' ? ' – ' . $d['kurs_opis'] : ''),
-    'Zajęcie: ' . $d['zajecie'],
-    'Zabiegi na stopach: ' . $d['zabiegi'],
-    'Dofinansowanie: ' . ($etykiety['dofinansowanie'][$d['dofinansowanie']] ?? ''),
-    'Termin: ' . $d['termin'],
-    'Wiadomość: ' . $d['wiadomosc'],
-    'Zgoda na informacje o kolejnych terminach: ' . ($d['zgoda_terminy'] ? 'tak' : 'nie'),
-];
-$temat = '=?UTF-8?B?' . base64_encode('Staż podologiczny – zgłoszenie: ' . $d['imie']) . '?=';
-$naglowki = [
-    'From: ' . $k['mail_nadawca'],
-    'Reply-To: ' . str_replace(["\r", "\n"], '', $d['email']),
-    'MIME-Version: 1.0',
-    'Content-Type: text/plain; charset=UTF-8',
-    'Content-Transfer-Encoding: 8bit',
-];
-$wyslano = @mail(implode(', ', $k['mail_do']), $temat, implode("\n", $linie), implode("\r\n", $naglowki));
-if (!$wyslano) error_log('zgloszenie-staz: mail() nie wysłał powiadomienia');
+// --- 4. mail (po zapisie) ---
+$zapis = $zapisanoWBazie ? 'baza' : ($zapisanoWCsv ? 'csv' : 'brak');
 
-// nigdzie nie zapisane i nikt nie dostał maila – lepiej powiedzieć wprost niż udawać sukces
-if (!$zapisanoWBazie && !$zapisanoWCsv && !$wyslano) blad(500, 'Wystąpił błąd serwera. Spróbuj jeszcze raz za chwilę albo zadzwoń: 603 129 364.');
+/**
+ * Powiadomienie drogą maili bonów (lib/formularze.php); bez konfigu bonów – dawny mail() hostingu. Nigdy wyjątek.
+ * Treść (formularze_staz_tresc, ustalenia Kingera) powstaje dopiero po wczytaniu biblioteki bonów – tekst jak bon_powiadom_tekst.
+ * $limit = wynik formularze_limit (null = bez limitu: ścieżka „brak zapisu”, gdzie mail jest jedynym śladem).
+ */
+function powiadom(array $k, array $d, string $zapis, ?string $nr, string $katalog, ?array $limit): bool {
+    $kb = formularze_konfig_bonow();
+    $tresc = formularze_staz_tresc($d, $zapis, empty($k['db_dsn']), null, $nr);
+    if ($limit !== null && !$limit['ok']) {
+        // przegląd #436 pkt 6: gabinet dowiaduje się raz na okno (zbiorcze powiadomienie + jeden wpis w dzienniku), nie przy każdym
+        if ($limit['powiadom'] && $kb) {
+            bon_zdarzenie($kb, 'formularz-wysylka', ['formularz' => 'staz', 'etap' => 'limit', 'zapis' => $zapis, 'ponad_w_oknie' => $limit['ponad']]);
+            try {
+                bon_powiadom($kb, 'Formularz stażu: limit powiadomień przekroczony',
+                    "W ostatniej godzinie przyszło więcej zgłoszeń na staż, niż wynosi limit powiadomień.\n"
+                    . "Zgłoszenia są zapisane (baza albo CSV), tylko bez maila – sprawdź je w bazie.\n"
+                    . "Może to być zalew z bota. Kolejne takie powiadomienie najwcześniej za godzinę.\n");
+            } catch (Throwable) {}
+        } elseif ($limit['powiadom']) {
+            error_log('zgloszenie-staz: limit powiadomień przekroczony');
+        }
+        return false;
+    }
+    $do = array_values(array_filter((array)($k['mail_do'] ?? []), 'is_string'));
+    if ($kb === null) {
+        $ok = $do !== [];
+        foreach ($do as $adres) $ok = formularze_mail_hostingu(null, $k, $adres, $tresc['temat'], $tresc['tekst'], (string)$d['email'])['blad'] === null && $ok;
+        if (!$ok) error_log('zgloszenie-staz: mail() nie wysłał powiadomienia (bez konfigu bonów)');
+        return $ok;
+    }
+    try {
+        // przegląd #436 (blokujące): dzienny limit Mailjeta dla formularzy – przydział Free (200/dobę) jest wspólny z mailami bonów
+        $mailjet = formularze_mailjet_dzien_ok($katalog, (int)($k['limit_mailjet_dzien'] ?? 20), max(1, count($do)));
+        $w = formularze_wyslij($kb, $k, $tresc['temat'], $tresc['tekst'], (string)$d['email'], $tresc['dane'], $mailjet);
+        formularze_zapisz_wynik($kb, 'staz', $zapis, $w);
+        return $w['wyslano'];
+    } catch (Throwable $e) {
+        error_log('zgloszenie-staz: wysyłka powiadomienia – ' . $e->getMessage());
+        try { bon_zdarzenie($kb, 'formularz-wysylka', ['formularz' => 'staz', 'zapis' => $zapis, 'wyslano' => false] + bon_opis_bledu($e)); } catch (Throwable) {}
+        return false;
+    }
+}
 
+$katalogKonfigu = dirname($konfigPlik);
+if ($zapis !== 'brak') {
+    $kbSol = formularze_konfig_bonow();
+    $limit = formularze_limit($katalogKonfigu, (string)($_SERVER['REMOTE_ADDR'] ?? ''), (string)($k['limit_sol'] ?? ($kbSol['_sol'] ?? 'formularze')),
+        (int)($k['limit_na_ip'] ?? 5), (int)($k['limit_razem'] ?? 30));
+    // zgłoszenie jest bezpieczne: odpowiedź od razu, mail w tle (bez czekania na Mailjeta, zapas SMTP i mail()).
+    // STAZ_TEST_W_TLE (tylko testy, jak BONY_KONFIG – zmiennej nie ustawi klient HTTP): ta sama gałąź bez FPM (flush zamiast finish)
+    $fpm = function_exists('fastcgi_finish_request');
+    if ($fpm || getenv('STAZ_TEST_W_TLE') === '1') {
+        ignore_user_abort(true);
+        @set_time_limit(150);
+        sukces(false);
+        if ($fpm) fastcgi_finish_request(); else flush();
+        powiadom($k, $d, $zapis, $nrWBazie, $katalogKonfigu, $limit);
+        exit;
+    }
+    @set_time_limit(60);
+    powiadom($k, $d, $zapis, $nrWBazie, $katalogKonfigu, $limit);
+    sukces();
+}
+
+// nigdzie nie zapisane – mail jest jedynym śladem zgłoszenia; bez niego lepiej powiedzieć wprost niż udawać sukces
+@set_time_limit(60);
+if (!powiadom($k, $d, $zapis, null, $katalogKonfigu, null)) blad(500, 'Wystąpił błąd serwera. Spróbuj jeszcze raz za chwilę albo zadzwoń: 603 129 364.');
 sukces();

@@ -31,8 +31,8 @@ function bon_http_https(): bool {
         || strtolower((string)($_SERVER['HTTP_X_FORWARDED_PROTO'] ?? '')) === 'https';
 }
 
-function bon_http_ciastko(string $wartosc, int $wygasa): void {
-    setcookie(BON_PANEL_CIASTKO, $wartosc, [
+function bon_http_ciastko(string $wartosc, int $wygasa, string $nazwa = BON_PANEL_CIASTKO): void { // #409: też ciasteczko zaufanego urządzenia (bon_panel_urzadzenie_nazwa)
+    setcookie($nazwa, $wartosc, [
         'expires' => $wygasa,
         'path' => '/api/bon/',       // czyta je tylko API panelu
         'secure' => bon_http_https(),

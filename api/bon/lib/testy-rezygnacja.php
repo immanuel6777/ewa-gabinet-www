@@ -178,7 +178,7 @@ function bon_testy_szablon_maili(array $k, PDO $pdo, callable $nowy, callable $m
         $hK);
     $t('mail obsługi (bony@): szablon wewnętrzny z przyciskiem „Otwórz bon w panelu” i klikalnym adresem, bez pozdrowień dla klienta',
         str_contains($hO, 'Otwórz bon w panelu') && str_contains($hO, 'href="https://www.ewa-gabinet.pl/panel-bonow?nr=' . $b['code'] . '"')
-        && str_contains($hO, 'System bonów') && !str_contains($hO, 'Pozdrawiamy serdecznie'), $hO);
+        && str_contains($hO, 'Powiadomienie ze strony') && !str_contains($hO, 'Pozdrawiamy serdecznie'), $hO);
     $hA = bon_powiadom_html('Bon: test – ' . $b['code'], "Linia 1\nZamówienie: x\n\nPanel: https://www.ewa-gabinet.pl/panel-bonow?nr=" . $b['code']);
     $t('alert (alerty@): ten sam szablon, przycisk do bonu z treści, tekst <script> zabezpieczony',
         $wspolne($hA) && str_contains($hA, 'Otwórz bon w panelu') && !str_contains(bon_powiadom_html('x', '<script>a</script>'), '<script>'), $hA);

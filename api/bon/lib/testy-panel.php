@@ -298,6 +298,116 @@ function bon_testy_kwoty_kasy(array $k, PDO $pdo): array {
     }
     $t('Z3: 25 udanych logowań z jednego IP → wszystkie 200 (udane nie zużywają limitu)', $udane === 25, (string)$udane);
 
+    // --- #409 (REVIEW-2 nr 5): zaufane urządzenie – blokada samego loginu nie zamyka przeglądarki, która już się tu logowała ---
+    // własne konto testowe (konfig), żeby blokada loginu nie dotknęła kont z innych testów; czas okna przypięty w bon_testy (#296)
+    $loginD = 'z409-' . random_int(10000, 99999);
+    $loginD2 = $loginD . 'b';
+    $kD = $k;
+    $kD['panel_konta'][$loginD] = ['haslo' => password_hash('haslo-409-test', PASSWORD_DEFAULT), 'imie' => 'Test409', 'rola' => 'realizacja'];
+    $kD['panel_konta'][$loginD2] = ['haslo' => password_hash('haslo-409-test', PASSWORD_DEFAULT), 'imie' => 'Test409b', 'rola' => 'realizacja'];
+    $ipD = static fn(int $i): string => '198.18.' . intdiv($i, 250) . '.' . ($i % 250 + 1);
+    $nrIp = random_int(0, 200) * 40; // osobne adresy na każdy przebieg (OVH: wspólna baza)
+    $zaloguj = static function (string $login, string $haslo, ?string $urz) use ($kD, $pdo, $ipD, &$nrIp): array {
+        return bon_panel_zaloguj($kD, $pdo, $login, $haslo, false, $ipD($nrIp++), null, $urz) + [2 => null];
+    };
+    [$k1, , $c1] = $zaloguj($loginD, 'haslo-409-test', null);
+    $urz1 = (string)($c1['urzadzenie']['wartosc'] ?? '');
+    [, , $c2] = $zaloguj($loginD2, 'haslo-409-test', null);
+    $urzObce = (string)($c2['urzadzenie']['wartosc'] ?? '');
+    $t('#409: udane logowanie → ciasteczko zaufanego urządzenia (v1, 180 dni)', $k1 === 200 && str_starts_with($urz1, 'v1.')
+        && abs((int)($c1['urzadzenie']['wygasa'] ?? 0) - (bon_teraz()->getTimestamp() + 180 * 86400)) <= 5, $urz1 === '' ? 'brak' : 'jest');
+    // przegląd PR #442 (409-4): wspólny komputer w gabinecie – każde konto ma własne ciasteczko (nazwa z loginu, bez loginu jawnie)
+    $nazwa1 = (string)($c1['urzadzenie']['nazwa'] ?? '');
+    $t('#409: osobna nazwa ciasteczka na każdy login (wspólny komputer ufa wszystkim kontom, które się na nim logowały)',
+        preg_match('/^bon_panel_urz_[0-9a-f]{12}$/', $nazwa1) === 1 && $nazwa1 !== (string)($c2['urzadzenie']['nazwa'] ?? '')
+        && $nazwa1 === bon_panel_urzadzenie_nazwa($kD, $loginD) && !str_contains($nazwa1, $loginD), $nazwa1);
+    [$kZle] = $zaloguj($loginD, 'zle', null);
+    $t('#409: nieudane logowanie nie wydaje ciasteczka urządzenia', $kZle === 401);
+
+    $plikPowD = $k['_katalog'] . '/bony-powiadomienia.txt';
+    $powPrzedD = strlen((string)@file_get_contents($plikPowD));
+    $kodyD = [];
+    for ($i = 0; $i < 10; $i++) [$kodyD[]] = $zaloguj($loginD, 'zle', null); // razem z próbą wyżej 11 pomyłek z 11 adresów
+    [$bezUrz] = $zaloguj($loginD, 'haslo-409-test', null);
+    $oknoD = (int)bon_panel_konfig($kD)['panel_limit_okno_min'] * 60;
+    $licznikLoginu = static fn() => bon_limit_licznik($pdo, $kD, 'login|' . $loginD, 'panel-login', $oknoD);
+    $loginPrzed = $licznikLoginu();
+    [$zUrz, , $c3] = $zaloguj($loginD, 'haslo-409-test', $urz1);
+    $urz3 = (string)($c3['urzadzenie']['wartosc'] ?? '');
+    // 409-7: liczniki wprost – udane logowanie z urządzenia nie rusza licznika loginu, a swoje rezerwacje oddaje
+    $t('#409: udane logowanie z urządzenia: licznik loginu bez zmian, licznik urządzenia i wspólny wracają do 0',
+        $licznikLoginu() === $loginPrzed && $loginPrzed === 12
+        && bon_limit_licznik($pdo, $kD, 'urzadzenie|' . explode('.', $urz1)[4], 'panel-urzadzenie', $oknoD) === 0
+        && bon_limit_licznik($pdo, $kD, 'urzadzenia|' . $loginD, 'panel-urzadzenia-login', $oknoD) === 0,
+        json_encode([$loginPrzed, $licznikLoginu()]));
+    [$poUdanym] = $zaloguj($loginD, 'haslo-409-test', null);
+    $t('#409: login zablokowany z obcych adresów → bez ciasteczka 429, z ciasteczkiem tego konta 200 (nowe ciasteczko)',
+        array_slice($kodyD, 0, 9) === array_fill(0, 9, 401) && $kodyD[9] === 429 && $bezUrz === 429 && $zUrz === 200 && $urz3 !== '' && $urz3 !== $urz1,
+        json_encode([$kodyD, $bezUrz, $zUrz]));
+    $t('#409: udane logowanie z urządzenia nie zdejmuje blokady loginu (nie oddaje cudzej rezerwacji)', $poUdanym === 429, (string)$poUdanym);
+
+    [$obce] = $zaloguj($loginD, 'haslo-409-test', $urzObce);
+    $cz = explode('.', $urz3);
+    $podmien = static function (int $poz, string $wart) use ($cz): string { $c = $cz; $c[$poz] = $wart; return implode('.', $c); };
+    [$zlyPodpis] = $zaloguj($loginD, 'haslo-409-test', $podmien(5, str_repeat('0', 64)));
+    $kluczD = bon_panel_urzadzenie_klucz($kD);
+    $odciskD = bon_panel_urzadzenie_odcisk(bon_panel_konto($kD, $pdo, $loginD));
+    $podpisane = static function (int $wydano, int $wersja, ?string $odcisk = null) use ($kluczD, $loginD, $odciskD): string {
+        $id = str_repeat('a', 24);
+        return implode('.', ['v1', rtrim(strtr(base64_encode($loginD), '+/', '-_'), '='), $wydano, $wersja, $id,
+            bon_panel_urzadzenie_podpis((string)$kluczD, $loginD, $wydano, $wersja, $id, $odcisk ?? $odciskD)]);
+    };
+    $terazD = bon_teraz()->getTimestamp();
+    [$staraWersja] = $zaloguj($loginD, 'haslo-409-test', $podpisane($terazD, 1)); // konto z konfigu ma wersję 0
+    [$przeterm] = $zaloguj($loginD, 'haslo-409-test', $podpisane($terazD - 181 * 86400, 0));
+    [$stareHaslo] = $zaloguj($loginD, 'haslo-409-test', $podpisane($terazD, 0, str_repeat('0', 16))); // 409-6: hasło zmienione w konfigu
+    [$swiezePodpisane] = $zaloguj($loginD, 'haslo-409-test', $podpisane($terazD - 179 * 86400, 0));
+    $t('#409: ciasteczko innego konta, podrobiony podpis, stara wersja hasła, inne hasło i ponad 180 dni → bez obejścia (429)',
+        [$obce, $zlyPodpis, $staraWersja, $przeterm, $stareHaslo] === [429, 429, 429, 429, 429] && $swiezePodpisane === 200,
+        json_encode([$obce, $zlyPodpis, $staraWersja, $przeterm, $stareHaslo, $swiezePodpisane]));
+    // 409-1: bez sekretu webhooka albo z wartością z przykładu – wyłączone; klucz zależy też od hasła bazy (samo Easytools nie wystarczy)
+    $kontoD = bon_panel_konto($kD, $pdo, $loginD);
+    $t('#409: bez sekretu albo z „WKLEJ…” = wyłączone; inne hasło bazy = ciasteczko nieważne',
+        bon_panel_urzadzenie_wydaj(array_replace($kD, ['easytools_webhook_sekret' => '']), $loginD, $kontoD, bon_teraz()) === null
+        && bon_panel_urzadzenie_wydaj(array_replace($kD, ['easytools_webhook_sekret' => 'WKLEJ_SEKRET_WEBHOOKA']), $loginD, $kontoD, bon_teraz()) === null
+        && bon_panel_urzadzenie_nazwa(array_replace($kD, ['easytools_webhook_sekret' => 'WKLEJ_SEKRET_WEBHOOKA']), $loginD) === null
+        && bon_panel_urzadzenie_id(array_replace($kD, ['easytools_webhook_sekret' => '']), $pdo, $urz3, $loginD, bon_teraz()) === null
+        && bon_panel_urzadzenie_id(array_replace($kD, ['db_haslo' => 'inne-haslo-bazy-409']), $pdo, $urz3, $loginD, bon_teraz()) === null
+        && bon_panel_urzadzenie_id($kD, $pdo, $urz3, $loginD, bon_teraz()) !== null);
+
+    // limit na samo urządzenie: wykradzione ciasteczko + zmieniane adresy nie dają nieograniczonych prób
+    $kodyU = [];
+    for ($i = 0; $i < 11; $i++) [$kodyU[]] = $zaloguj($loginD, 'zle', $urz3);
+    [$poLimicie] = $zaloguj($loginD, 'haslo-409-test', $urz3);
+    $powD = substr((string)@file_get_contents($plikPowD), $powPrzedD);
+    $t('#409: z ciasteczkiem 10 pomyłek z 10 adresów → potem 429 nawet z dobrym hasłem (limit urządzenia)',
+        array_slice($kodyU, 0, 10) === array_fill(0, 10, 401) && $kodyU[10] === 429 && $poLimicie === 429, json_encode([$kodyU, $poLimicie]));
+    $t('#409: alert o zablokowanym koncie raz na okno, z nowym tekstem (konta z konfigu)',
+        substr_count($powD, 'zablokowane logowanie do panelu – konto ' . $loginD) === 1
+        && str_contains($powD, 'przeglądarki, z których to konto już się logowało') && str_contains($powD, 'zwykle nic nie trzeba robić')
+        && str_contains($powD, 'Hasło w konfigu zmień tylko, jeśli podejrzewasz'), (string)substr_count($powD, 'konto ' . $loginD));
+
+    // 409-2: wspólny pułap wszystkich zaufanych urządzeń loginu (20) – kolejne wykradzione/stare ciasteczka nie dodają prób
+    $kodyW = [];
+    $urzW = null;
+    for ($i = 0; bon_limit_licznik($pdo, $kD, 'urzadzenia|' . $loginD, 'panel-urzadzenia-login', $oknoD) < 20 && $i < 40; $i++) {
+        if ($i % 5 === 0) $urzW = bon_panel_urzadzenie_wydaj($kD, $loginD, $kontoD, bon_teraz())['wartosc']; // nowe id co 5 prób (pod limitem urządzenia)
+        [$kodyW[]] = $zaloguj($loginD, 'zle', $urzW);
+    }
+    [$poPulapie] = $zaloguj($loginD, 'haslo-409-test', bon_panel_urzadzenie_wydaj($kD, $loginD, $kontoD, bon_teraz())['wartosc']);
+    $t('#409: wspólny pułap urządzeń loginu: do 20 pomyłek 401, potem nowe ciasteczko z dobrym hasłem → 429',
+        $kodyW !== [] && array_unique($kodyW) === [401] && $poPulapie === 429, json_encode([count($kodyW), array_unique($kodyW), $poPulapie]));
+
+    // 409-3: tekst alertu przy kontach w bazie – nie radzi „Wyloguj ze wszystkich urządzeń” (zamknęłoby pracownikowi zaufane urządzenia)
+    $kB = array_replace($kD, ['konta_z_bazy' => true]);
+    $loginB = 'z409db-' . random_int(10000, 99999);
+    $powPrzedB = strlen((string)@file_get_contents($plikPowD));
+    for ($i = 0; $i < 11; $i++) bon_panel_zaloguj($kB, $pdo, $loginB, 'zle', false, $ipD($nrIp++));
+    $powB = substr((string)@file_get_contents($plikPowD), $powPrzedB);
+    $t('#409: alert przy kontach w bazie: „zwykle nic nie trzeba robić”, hasło tymczasowe tylko przy wycieku, bez rady „Wyloguj wszędzie”',
+        substr_count($powB, 'zablokowane logowanie do panelu – konto ' . $loginB) === 1 && str_contains($powB, 'zwykle nic nie trzeba robić')
+        && str_contains($powB, 'Hasło tymczasowe w panelu (Konta) nadaj tylko') && !str_contains($powB, 'kliknij „Wyloguj'), (string)strlen($powB));
+
     // --- karta #195: akcje wg stanu bonu (Zmień datę, Oznacz zwrot + flagi w historii) ---
     $nowyBon = static function (int $zl, array $nadpisz = []) use ($k, $pdo): string {
         $p = bon_test_payload(array_replace(['price_custom_id' => "bon-$zl", 'amount_paid' => $zl], $nadpisz));

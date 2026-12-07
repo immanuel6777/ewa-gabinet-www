@@ -162,7 +162,8 @@ function bon_testy_sync(array $k, PDO $pdo): array {
         && $b[0]['easytools_transaction_id'] === $prawdziwy['transakcja'] && $b[0]['mail_wyslany_at'] !== null, json_encode([$w1, $wS, $mailiPo - $mailiPrzed]));
     // 2026-11-25: webhook_tryb dzwonek (Bartek 24.11 23:52 pkt 3) – podpisany zakup uruchamia synchronizację z API; treść
     // webhooka (kwota, e-mail, wariant, kod) NIE trafia do bonu; niepodpisany / zły podpis / inne zdarzenie → nic
-    $kD = array_replace($ks, ['webhook_tryb' => 'dzwonek', 'prog_wstrzymania' => 0]);
+    // #409: bez czekania w testach; limit łączny dzwonków wysoko (czas limitów przypięty na cały przebieg) – sam limit niżej
+    $kD = array_replace($ks, ['webhook_tryb' => 'dzwonek', 'prog_wstrzymania' => 0, 'dzwonek_ponow_s' => 0, 'dzwonek_limit_na_minute' => 1000]);
     $dz = $dodaj(['amount' => 800, 'line_items' => [['variant_name' => 'Bon 200 zł', 'amount' => 800, 'amount_total' => 800]]]);
     $payloadD = bon_test_payload(['order_uuid' => $dz['id'], 'amount_paid' => 999, 'customer_email' => 'inny@example.com',
         'price_custom_id' => 'bon-500', 'promo_code' => 'Z-WEBHOOKA']);
@@ -185,18 +186,89 @@ function bon_testy_sync(array $k, PDO $pdo): array {
         $listy === 1 && count($b) === 1 && $b[0]['initial_pln'] == 200 && $b[0]['paid_pln'] == 8 && $b[0]['buyer_email'] === 'sync@example.com'
         && $b[0]['price_id'] === 'Bon 200 zł' && $b[0]['promo_code'] === null && $b[0]['easytools_transaction_id'] === $dz['transakcja']
         && ($wD['bonow_zamowienia'] ?? 0) === 1 && (is_file($jsonl) ? count(file($jsonl)) : 0) === $mailiPrzed + 1, json_encode([$wD, $b[0] ?? null]));
-    // dwa takie same dzwonki (Easytools ponawia) – drugi nic nie dokłada (na MySQL dodatkowo GET_LOCK synchronizacji i wysyłki)
-    [, , $zad1] = bon_test_webhook($kD, $pdo, $payloadD);
-    [, , $zad2] = bon_test_webhook($kD, $pdo, $payloadD);
-    $zad1();
+    // dwa dzwonki tego samego zamówienia (inna treść – np. inny timestamp; ta sama treść odpada na limicie #409 nr 9, test niżej)
+    // – oba naprawdę synchronizują, drugi nic nie dokłada (na MySQL dodatkowo GET_LOCK synchronizacji i wysyłki)
+    [, , $zad1] = bon_test_webhook($kD, $pdo, array_replace($payloadD, ['timestamp' => (int)$payloadD['timestamp'] + 1]));
+    [, , $zad2] = bon_test_webhook($kD, $pdo, array_replace($payloadD, ['timestamp' => (int)$payloadD['timestamp'] + 2]));
+    $w1 = $zad1();
     $w2 = $zad2();
-    $t('dzwonek: dwa takie same → jeden komplet bonów, bez drugiego maila', $ile($dz['id']) === 1 && ($w2['nowe'] ?? 1) === 0
+    $t('dzwonek: dwa dzwonki jednego zamówienia → obie synchronizacje ruszają, jeden komplet bonów, bez drugiego maila',
+        array_key_exists('pominieto', $w1) && $w1['pominieto'] === null && array_key_exists('pominieto', $w2) && $w2['pominieto'] === null
+        && $ile($dz['id']) === 1 && ($w2['nowe'] ?? 1) === 0
         && (is_file($jsonl) ? count(file($jsonl)) : 0) === $mailiPrzed + 1, json_encode($w2));
     // dzwonek, gdy API jeszcze nie ma zamówienia (np. status nie „completed”) – bez błędu, bonow_zamowienia 0; cron/strona dokończą
     $brak = bon_test_uuid();
     [, , $zadB] = bon_test_webhook($kD, $pdo, bon_test_payload(['order_uuid' => $brak]));
     $wB = $zadB();
     $t('dzwonek: zamówienia jeszcze nie ma w API → bez błędu, 0 bonów (dokończy strona albo cron)', ($wB['bonow_zamowienia'] ?? null) === 0 && $ile($brak) === 0, json_encode($wB));
+
+    // --- #409 (REVIEW-2 nr 8): dzwonek ponawia raz – przy zajętej blokadzie albo gdy zamówienie jeszcze bez bonów ---
+    $uspienia = [];
+    $kP = array_replace($kD, ['dzwonek_ponow_s' => 20, '_test_uspij' => static function (int $s) use (&$uspienia): void { $uspienia[] = $s; }]);
+    $zajeta = 0;
+    $kW = $kP + ['_test_dzwonek_sync' => static function (array $kk, PDO $pp) use (&$zajeta): array {
+        return ++$zajeta === 1 ? [['zrodlo' => 'webhook', 'pominieto' => 'synchronizacja w toku'], []] : bon_synchronizuj($kk, $pp, 'webhook');
+    }];
+    $zw = $dodaj();
+    $mailiPrzedW = is_file($jsonl) ? count(file($jsonl)) : 0;
+    [$hW, , $zadW] = bon_test_webhook($kW, $pdo, bon_test_payload(['order_uuid' => $zw['id']]));
+    $wW = $zadW();
+    $t('#409 nr 8: blokada zajęta przy dzwonku → czeka 20 s, ponawia raz, bon i mail od razu (nie z cronem)',
+        $hW === 200 && $zajeta === 2 && $uspienia === [20] && ($wW['ponowiono'] ?? '') === 'synchronizacja w toku' && $ile($zw['id']) === 1
+        && ($wW['bonow_zamowienia'] ?? 0) === 1 && (is_file($jsonl) ? count(file($jsonl)) : 0) === $mailiPrzedW + 1, json_encode($wW));
+    // zamówienie pojawia się w API dopiero w trakcie czekania (np. status „completed” chwilę po webhooku)
+    $zp = $dodaj();
+    $odlozone = $zamowienia[$zp['id']];
+    unset($zamowienia[$zp['id']]);
+    $uspienia = [];
+    $kO = array_replace($kP, ['_test_uspij' => static function (int $s) use (&$uspienia, &$zamowienia, $zp, $odlozone): void {
+        $uspienia[] = $s;
+        $zamowienia[$zp['id']] = $odlozone;
+    }]);
+    [, , $zadO] = bon_test_webhook($kO, $pdo, bon_test_payload(['order_uuid' => $zp['id']]));
+    $wO = $zadO();
+    $t('#409 nr 8: zamówienia nie ma w API przy pierwszej próbie → po 20 s druga próba tworzy bon',
+        $uspienia === [20] && ($wO['ponowiono'] ?? '') === 'zamówienie bez bonów' && $ile($zp['id']) === 1 && ($wO['bonow_zamowienia'] ?? 0) === 1, json_encode($wO));
+    // bez powodu do ponowienia – jedna synchronizacja, bez czekania; najwyżej jedno ponowienie
+    $uspienia = [];
+    $zj = $dodaj();
+    [, , $zadJ] = bon_test_webhook($kP, $pdo, bon_test_payload(['order_uuid' => $zj['id']]));
+    $wJ = $zadJ();
+    $zawsze = 0;
+    $kZ = $kP + ['_test_dzwonek_sync' => static function () use (&$zawsze): array { $zawsze++; return [['zrodlo' => 'webhook', 'pominieto' => 'synchronizacja w toku'], []]; }];
+    [, , $zadZ] = bon_test_webhook($kZ, $pdo, bon_test_payload(['order_uuid' => bon_test_uuid()]));
+    $wZ = $zadZ();
+    $t('#409 nr 8: zwykły dzwonek bez czekania; ciągle zajęta blokada → najwyżej 2 próby (dalej cron)',
+        $uspienia === [20] && array_key_exists('ponowiono', $wJ) && $wJ['ponowiono'] === null && $ile($zj['id']) === 1 && $zawsze === 2 && ($wZ['pominieto'] ?? '') === 'synchronizacja w toku',
+        json_encode([$uspienia, $wJ, $zawsze]));
+
+    // --- #409 (REVIEW-2 nr 9): ten sam podpisany webhook powtórzony → najwyżej raz na minutę ---
+    $zr = $dodaj();
+    $payloadR = bon_test_payload(['order_uuid' => $zr['id']]);
+    $wywolania = [];
+    $wynR = [];
+    for ($i = 0; $i < 5; $i++) { [, , $zadR] = bon_test_webhook($kD, $pdo, $payloadR); $wynR[] = $zadR(); }
+    $listyR = count(array_filter($wywolania, static fn($w) => $w === 'GET /orders'));
+    $t('#409 nr 9: ten sam podpisany webhook 5 razy → jedna synchronizacja, reszta „powtórzony dzwonek”, jeden bon',
+        $listyR === 1 && $ile($zr['id']) === 1 && count(array_filter($wynR, static fn($w) => ($w['pominieto'] ?? '') === 'powtórzony dzwonek (limit)')) === 4,
+        json_encode([$listyR, array_column($wynR, 'pominieto')]));
+    [, , $zadInny] = bon_test_webhook($kD, $pdo, bon_test_payload(['order_uuid' => $dodaj()['id']]));
+    $wInny = $zadInny();
+    $t('#409 nr 9: inne zamówienie w tej samej minucie → normalna synchronizacja', ($wInny['pominieto'] ?? null) === null && ($wInny['bonow_zamowienia'] ?? 0) === 1, json_encode($wInny));
+    // limit łączny (tu 2 na minutę, własna przypięta chwila w przeszłości): powtórki jednej treści go nie zużywają,
+    // 3. różna treść w oknie odpada, następne okno liczy od nowa
+    $kL = array_replace($kD, ['dzwonek_limit_na_minute' => 2, '_test_limit_czas' => 1_000_000_020 + random_int(0, 999) * 60]);
+    $pl = static fn() => bon_test_payload(['order_uuid' => bon_test_uuid()]);
+    [$pA, $pB, $pC] = [$pl(), $pl(), $pl()];
+    $wynL = [];
+    for ($i = 0; $i < 5; $i++) { [, , $z] = bon_test_webhook($kL, $pdo, $pA); $wynL[] = $z()['pominieto'] ?? null; }
+    foreach ([$pB, $pC] as $p) { [, , $z] = bon_test_webhook($kL, $pdo, $p); $wynL[] = $z()['pominieto'] ?? null; }
+    $kL2 = array_replace($kL, ['_test_limit_czas' => $kL['_test_limit_czas'] + 60]);
+    [, , $z] = bon_test_webhook($kL2, $pdo, $pC);
+    $wynL[] = $z()['pominieto'] ?? null;
+    $lim = 'powtórzony dzwonek (limit)';
+    $t('#409 nr 9: limit łączny – 4 powtórki A nie zużywają limitu, B przechodzi, C (3. treść) odpada, w następnej minucie C przechodzi',
+        $wynL === [null, $lim, $lim, $lim, $lim, null, $lim, null], json_encode($wynL, JSON_UNESCAPED_UNICODE));
 
     // odwrotna kolejność (cron/strona przed webhookiem, np. webhook spóźniony) – też jeden mail
     $odwrotny = $dodaj();

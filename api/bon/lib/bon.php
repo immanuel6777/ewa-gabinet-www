@@ -363,7 +363,7 @@ function bon_tekst(?string $v, int $max): string {
 
 /**
  * Cały dokument HTML maila: nagłówek, treść (gotowy HTML), przyciski [[tekst, adres], …] i stopka.
- * $wewnetrzny – mail do gabinetu (bony@, alerty@): stopka „System bonów”, bez pozdrowień dla klienta.
+ * $wewnetrzny – mail do gabinetu (bony@, alerty@, formularze): stopka „Powiadomienie ze strony” (#433, Kinger 28.11), bez pozdrowień dla klienta.
  */
 // 2026-11-25 (wpis 01:12 pkt 3, propozycja frontu 23:30 przyjęta 1:1): wygląd jak mail-bon.tpl – tło #EAF2EE, biała karta 600 px
 // z promieniem 24 px (telefon: 100%, odstępy 22/18), głowa: logo 44 px + „EWA” / „Gabinet Podologiczny” (marka, Bartek 27.11), tytuł 30 px waga 300,
@@ -381,7 +381,7 @@ function bon_mail_szablon(string $naglowek, string $trescHtml, array $przyciski 
             . 'color:#FFFFFF;text-decoration:none;border-radius:999px">' . $e((string)$napis) . '</a></td></tr></table>';
     }
     $podpis = $wewnetrzny
-        ? '<p style="margin:22px 0 0;font-size:14px;line-height:1.5;color:#3E6863">System bonów · ewa-gabinet.pl</p>'
+        ? '<p style="margin:22px 0 0;font-size:14px;line-height:1.5;color:#3E6863">Powiadomienie ze strony · ewa-gabinet.pl</p>'
         : '<p style="margin:8px 0 0;font-size:17px;line-height:1.6;color:#17504B">Pozdrawiamy serdecznie<br>' . $e(BON_MARKA['mian']) . '<br>'
           . '<a href="https://www.ewa-gabinet.pl" style="color:#17504B;text-decoration:underline">www.ewa-gabinet.pl</a></p>';
     $podKarta = $wewnetrzny ? '' : '<p style="margin:14px 0 0;font-family:' . $e($f) . ';font-size:13px;line-height:1.5;color:#3E6863">'
@@ -501,7 +501,8 @@ function bon_powiadom_html_dane(array $k, string $temat, array $d): string {
             return preg_replace_callback('/<!--' . $nazwa . '-->(.*?)<!--\/' . $nazwa . '-->/s',
                 static fn($m) => implode('', array_map(static fn($w) => $wypelnij($m[1], $w), $wpisy)), $h) ?? $h;
         };
-        $para = static fn(string $h, array $p) => strtr($h, ['{{ETYKIETA}}' => $e((string)$p[0]), '{{WARTOSC}}' => $e((string)$p[1])]);
+        // #433 (OK Maszynisty 28.11): nowe linie w wartości → <br> (najpierw escape, potem nl2br – jak w HTML zapasowym), np. „Wiadomość” zgłoszenia na staż
+        $para = static fn(string $h, array $p) => strtr($h, ['{{ETYKIETA}}' => $e((string)$p[0]), '{{WARTOSC}}' => nl2br($e((string)$p[1]), false)]);
         // Front 2 (27.11): {{KWOTA_ETYKIETA}} – podpis kwoty („Zapłacono razem”, „Kwota do zwrotu”), jak w wersji tekstowej
         $etykietaKwoty = (string)($d['kwota_etykieta'] ?? 'Kwota');
         $h = $blok($tpl, 'KWOTA', $kwota !== '' ? [$kwota] : [], static fn($h, $w) => strtr($h, ['{{KWOTA}}' => $e($w), '{{KWOTA_ETYKIETA}}' => $e($etykietaKwoty)]));
@@ -785,7 +786,8 @@ function bon_obsluz_webhook(array $k, string $raw, array $naglowki, ?callable $p
         // #219: krótki numer zamówienia (order_id, liczba) – zapis po synchronizacji w bon_webhook_dzwonek; odpowiedź bez zmian
         require_once __DIR__ . '/numer-zamowienia.php';
         $nr = bon_numer_z_webhooka($d['order_id'] ?? null);
-        return [200, $odp + ['dzwonek' => true], static fn() => bon_webhook_dzwonek($k, $pdoFabryka, $zam, $nr)];
+        $odcisk = hash('sha256', $raw); // #409 nr 9: ten sam podpisany webhook powtórzony → najwyżej raz na minutę
+        return [200, $odp + ['dzwonek' => true], static fn() => bon_webhook_dzwonek($k, $pdoFabryka, $zam, $nr, $odcisk)];
     }
     if ($tryb !== 'log+bon' && $tryb !== 'bon') return [500, ['ok' => false, 'blad' => 'nieznany webhook_tryb']];
 
@@ -836,13 +838,55 @@ function bon_obsluz_webhook(array $k, string $raw, array $naglowki, ?callable $p
  * Dzwonek (po odpowiedzi 200 dla sklepu): synchronizacja z API jak z crona, źródło 'webhook' (bez odstępu strony – podpis
  * wystarcza za ochronę). Zwraca podsumowanie do dziennika (zdarzenie „dzwonek”); maile loguje bon_synchronizuj_wyslij.
  * $zam: order_uuid z webhooka – tylko do sprawdzenia, czy po synchronizacji zamówienie ma bony (np. API jeszcze nie „completed”).
+ * $odcisk: SHA-256 surowej treści webhooka (#409 nr 9).
+ *
+ * #409 (REVIEW-2 nr 8): dzwonek nie czekał. Gdy blokada synchronizacji była zajęta (cron, panel, strona podziękowania –
+ * GET_LOCK(…, 0)), kończył się „synchronizacja w toku”, a trwająca synchronizacja mogła pobrać listę zamówień, zanim to
+ * zamówienie się w niej pojawiło – mail z bonem przychodził dopiero z cronem (do godziny). Teraz: przy „w toku” albo gdy
+ * po synchronizacji zamówienie nadal nie ma bonów (API jeszcze nie „completed”), JEDNO ponowienie po dzwonek_ponow_s
+ * (domyślnie 20 s, najwyżej 60 s – set_time_limit nie liczy sleep, granicą jest zegar PHP-FPM hostingu), na świeżym
+ * połączeniu z bazą (wait_timeout MySQL na OVH nieznany). Idempotencja bonów i GET_LOCK wysyłki bez zmian.
+ * Uwaga: ponowienie „bez bonów” odpala się też dla podpisanych zakupów innych produktów sklepu (karnety, szkolenia) –
+ * koszt to jedna dodatkowa synchronizacja po 20 s, bez wpływu na bony.
+ * #409 (REVIEW-2 nr 9): ten sam podpisany webhook (np. przechwycony i powtórzony) uruchamiał N pełnych synchronizacji.
+ * Teraz: ta sama treść najwyżej raz w minutowym oknie (stałe okna – na granicy minuty 2), a wszystkie dzwonki razem
+ * najwyżej dzwonek_limit_na_minute (30). Powtórka odrzucona limitem treści nie zużywa limitu łącznego (||).
  */
-function bon_webhook_dzwonek(array $k, ?callable $pdoFabryka, ?string $zam, ?string $nr = null): array {
+function bon_webhook_dzwonek(array $k, ?callable $pdoFabryka, ?string $zam, ?string $nr = null, ?string $odcisk = null): array {
     require_once __DIR__ . '/easytools.php';
     $pdo = $pdoFabryka ? $pdoFabryka($k) : bon_pdo($k);
-    [$raport, $zadania] = bon_synchronizuj($k, $pdo, 'webhook');
-    bon_zdarzenie($k, 'synchronizacja', $raport);
-    bon_synchronizuj_wyslij($k, $zadania, 'webhook');
+    if ($odcisk !== null && (!bon_limit_ok($pdo, $k, 'dzwonek|' . $odcisk, 'dzwonek-powtorka', 1, 60)
+            || !bon_limit_ok($pdo, $k, 'dzwonek', 'dzwonek-wszystkie', (int)($k['dzwonek_limit_na_minute'] ?? 30), 60))) {
+        return ['dzwonek' => true, 'zamowienie' => $zam, 'bonow_zamowienia' => null, 'nowe' => 0, 'do_wysylki' => 0,
+            'pominieto' => 'powtórzony dzwonek (limit)', 'numer_zamowienia' => null, 'ponowiono' => null];
+    }
+    $sync = isset($k['_test_dzwonek_sync']) && is_callable($k['_test_dzwonek_sync'])
+        ? $k['_test_dzwonek_sync'] // testy: zajęta blokada (na SQLite GET_LOCK zawsze się udaje)
+        : static fn(array $k, PDO $pdo) => bon_synchronizuj($k, $pdo, 'webhook');
+    $bonyZamowienia = static function () use ($k, &$pdo, $zam): ?int {
+        if ($zam === null) return null;
+        $st = $pdo->prepare('SELECT COUNT(*) FROM ' . bon_tabela($k, 'vouchers') . ' WHERE easytools_order_id = ?');
+        $st->execute([$zam]);
+        return (int)$st->fetchColumn();
+    };
+    $ponowiono = null;
+    $nowe = 0;
+    $doWysylki = 0;
+    for ($proba = 1; $proba <= 2; $proba++) {
+        [$raport, $zadania] = $sync($k, $pdo);
+        bon_zdarzenie($k, 'synchronizacja', $raport + ($proba > 1 ? ['ponowienie' => $ponowiono] : []));
+        bon_synchronizuj_wyslij($k, $zadania, 'webhook');
+        $nowe += count((array)($raport['nowe'] ?? []));
+        $doWysylki += count($zadania);
+        if ($proba === 2) break;
+        $wToku = ($raport['pominieto'] ?? '') === 'synchronizacja w toku';
+        $bezBonow = !isset($raport['pominieto']) && $bonyZamowienia() === 0;
+        if (!$wToku && !$bezBonow) break;
+        $ponowiono = $wToku ? 'synchronizacja w toku' : 'zamówienie bez bonów';
+        $czekaj = min(60, max(0, (int)($k['dzwonek_ponow_s'] ?? 20)));
+        if (isset($k['_test_uspij']) && is_callable($k['_test_uspij'])) ($k['_test_uspij'])($czekaj); elseif ($czekaj > 0) sleep($czekaj);
+        $pdo = $pdoFabryka ? $pdoFabryka($k) : bon_pdo($k); // przegląd #444: świeże połączenie po czekaniu
+    }
     // #219 (Backend 2): numer zamówienia Easytools przy bonach tego zamówienia – po synchronizacji i wysyłce, własny try/catch
     // w bon_numer_po_dzwonku (błąd albo brak kolumny przed migracją → tylko informacja w zdarzeniu „dzwonek”)
     $numer = null;
@@ -850,14 +894,8 @@ function bon_webhook_dzwonek(array $k, ?callable $pdoFabryka, ?string $zam, ?str
         require_once __DIR__ . '/numer-zamowienia.php';
         $numer = bon_numer_po_dzwonku($k, $pdo, $zam, $nr);
     }
-    $bonow = null;
-    if ($zam !== null) {
-        $st = $pdo->prepare('SELECT COUNT(*) FROM ' . bon_tabela($k, 'vouchers') . ' WHERE easytools_order_id = ?');
-        $st->execute([$zam]);
-        $bonow = (int)$st->fetchColumn();
-    }
-    return ['dzwonek' => true, 'zamowienie' => $zam, 'bonow_zamowienia' => $bonow, 'nowe' => count((array)($raport['nowe'] ?? [])),
-        'do_wysylki' => count($zadania), 'pominieto' => $raport['pominieto'] ?? null, 'numer_zamowienia' => $numer];
+    return ['dzwonek' => true, 'zamowienie' => $zam, 'bonow_zamowienia' => $bonyZamowienia(), 'nowe' => $nowe,
+        'do_wysylki' => $doWysylki, 'pominieto' => $raport['pominieto'] ?? null, 'numer_zamowienia' => $numer, 'ponowiono' => $ponowiono];
 }
 
 /**

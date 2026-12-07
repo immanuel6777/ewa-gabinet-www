@@ -1,0 +1,304 @@
+<?php
+// Formularze strony (#433, Backend 2, 2026-11-28): konfig formularzy i powiadomienie o zgłoszeniu tą samą drogą co maile bonów.
+// Woła je public/api/zgloszenie-staz.php. Katalog lib/ jest zablokowany dla przeglądarki (.htaccess produkcji).
+//
+// Konfig: <katalog domowy>/konfig/formularze.php (Bartek 28.11), a do końca okresu przejściowego także stara nazwa
+// konfig/staz.php. Wzór: plan/konfig-formularze.przyklad.php. Testy podają ścieżkę zmienną STAZ_KONFIG.
+//
+// Powiadomienie (dawniej goły mail() OVH):
+//  - Mailjet (klucze z konfig/bony.php – tylko klucze wysyłki, nie cały konfig bonów), nadawca z konfigu formularzy;
+//  - DZIENNY LIMIT Mailjeta dla formularzy (limit_mailjet_dzien, domyślnie 20 wysyłek): konto Mailjeta (Free, 200/dobę) jest
+//    wspólne z mailami bonów – formularz nie może zjeść przydziału PDF-om z bonami (przegląd #436, blokujące). Ponad limit – od
+//    razu SMTP OVH, które przydziału nie dotyka;
+//  - zapas SMTP OVH (skrzynka bonów) przy jawnym błędzie Mailjeta (połączenie albo HTTP); SMTP zerwany po treści = bez ponawiania;
+//  - ostatni ratunek: mail() hostingu (działał przed zmianą), gdy padną i Mailjet, i SMTP;
+//  - bez kontroli statusu w żądaniu (przegląd #436: 60 s procesu FPM na zgłoszenie i dubel przy braku statusu);
+//  - wynik w dzienniku zdarzeń bonów (log.php → „formularz-wysylka”): droga, HTTP, MessageID – bez danych zgłaszającego i adresów;
+//  - bez konfig/bony.php albo biblioteki bonów: dawny mail() hostingu.
+// Mail NIGDY nie blokuje zapisu: zgloszenie-staz.php najpierw zapisuje do bazy albo CSV, dopiero potem woła wysyłkę.
+
+declare(strict_types=1);
+
+const FORMULARZE_KONFIG = 'formularze.php';
+const FORMULARZE_KONFIG_STARY = 'staz.php';
+const FORMULARZE_NAZWA_NADAWCY = 'Formularze - Gabinet Podologiczny EWA';
+// klucze konfigu bonów potrzebne do wysyłki (przegląd #436 pkt 5: nie cały konfig bonów w publicznym formularzu); zaczepy testów
+// (mailjet_test_*, smtp_test_blad, _test_mail) istnieją tylko w konfigu testów
+const FORMULARZE_KLUCZE_WYSYLKI = ['_katalog', 'srodowisko', 'mail_tryb', 'mail_nadawca', 'mail_odpowiedz', 'mail_powiadomienie',
+    'mail_powiadomienie_szablon_plik', 'mail_zapas', 'mail_zapas_test_do', 'mail_smtp_host', 'mail_smtp_port', 'mail_smtp_user',
+    'mail_smtp_haslo', 'mail_ponow_przerwy_s', 'mailjet_api_key', 'mailjet_api_secret', 'mailjet_test_blad', 'smtp_test_blad', '_test_mail'];
+
+/**
+ * Plik konfiguracji formularzy: STAZ_KONFIG (testy) albo <katalog domowy>/konfig/formularze.php, a gdy go nie ma – staz.php.
+ * → ['plik' => ścieżka albo null, 'szukano' => lista sprawdzonych ścieżek (do komunikatu w logu)].
+ */
+function formularze_konfig_plik(?string $zmienna, string $katalogDomowy): array {
+    if ($zmienna !== null && $zmienna !== '') return ['plik' => is_file($zmienna) ? $zmienna : null, 'szukano' => [$zmienna]];
+    $szukano = [];
+    foreach ([FORMULARZE_KONFIG, FORMULARZE_KONFIG_STARY] as $nazwa) {
+        $p = rtrim($katalogDomowy, '/\\') . '/konfig/' . $nazwa;
+        $szukano[] = $p;
+        if (is_file($p)) return ['plik' => $p, 'szukano' => $szukano];
+    }
+    return ['plik' => null, 'szukano' => $szukano];
+}
+
+/** Tekst do logu, gdy konfiguracji brak: które pliki sprawdzono (ścieżka katalogu domowego skrócona do ~/). */
+function formularze_brak_konfigu_tekst(array $szukano): string {
+    $krotko = array_map(static fn($p) => (string)preg_replace('#^.*/(konfig/[^/]+)$#', '~/$1', str_replace('\\', '/', $p)), $szukano);
+    return 'formularz: brak konfiguracji – szukano ' . implode(', potem ', $krotko);
+}
+
+/**
+ * Biblioteka bonów i z konfig/bony.php TYLKO klucze wysyłki (+ '_sol' do skrótu IP, wyprowadzona z sekretu, bez samego sekretu)
+ * albo null – nigdy wyjątek (mail nie może zepsuć formularza).
+ */
+function formularze_konfig_bonow(): ?array {
+    foreach (['bon.php', 'mail.php', 'smtp.php'] as $plik) if (!is_file(__DIR__ . '/' . $plik)) return null;
+    try {
+        require_once __DIR__ . '/bon.php';
+        require_once __DIR__ . '/mail.php';
+        require_once __DIR__ . '/smtp.php';
+        $pelny = bon_konfig();
+        $kb = array_intersect_key($pelny, array_flip(FORMULARZE_KLUCZE_WYSYLKI));
+        $kb['_sol'] = hash('sha256', 'formularze|' . (string)($pelny['easytools_webhook_sekret'] ?? '') . '|' . (string)($pelny['log_token'] ?? ''));
+        return $kb;
+    } catch (Throwable $e) {
+        error_log('formularz: konfig bonów niedostępny – ' . $e->getMessage());
+        return null;
+    }
+}
+
+/** Nadawca „Nazwa <adres>”; sam adres (konfig pisany pod mail()) dostaje nazwę formularzy. Zły – pusty tekst. */
+function formularze_nadawca(string $nadawca): string {
+    $nadawca = trim(str_replace(["\r", "\n"], '', $nadawca));
+    if (preg_match('/^(.*\S)\s*<([^<>\s]+@[^<>\s]+)>$/u', $nadawca, $m)) return trim($m[1], " \"") . ' <' . $m[2] . '>';
+    if (filter_var($nadawca, FILTER_VALIDATE_EMAIL)) return FORMULARZE_NAZWA_NADAWCY . ' <' . $nadawca . '>';
+    return '';
+}
+
+/** Jeden odbiorca: zapas SMTP OVH – skrzynka bonów jako koperta I nagłówek From (OVH przyjmuje tylko własną skrzynkę), Reply-To zgłaszający. */
+function formularze_smtp(array $kb, string $do, string $temat, string $tekst, string $html): array {
+    $w = bon_mail_wiadomosc($kb, $do, $temat, $tekst, $html, []);
+    if ($w === null) return ['droga' => 'smtp-ovh', 'blad' => 'zły mail_nadawca', 'mozliwe_wyslane' => false];
+    $s = bon_smtp_wyslij($kb, $w);
+    return ['droga' => 'smtp-ovh', 'blad' => $s['blad'] === null ? null : mb_substr((string)$s['blad'], 0, 110), 'smtp_kod' => $s['kod'],
+        'mozliwe_wyslane' => !empty($s['mozliwe_wyslane'])];
+}
+
+/**
+ * Ostatni ratunek: mail() hostingu (zwykły tekst, nadawca z konfigu formularzy zakodowany RFC 2047, Reply-To zgłaszający).
+ * $zaczepa = $kb['_test_mail'] w testach. W środowisku testowym (#262, bon_siec_zablokuj) – zablokowany.
+ */
+function formularze_mail_hostingu(?array $kb, array $ks, string $do, string $temat, string $tekst, string $odpowiedz): array {
+    if ($kb !== null && function_exists('bon_siec_zablokuj')) {
+        try { bon_siec_zablokuj($kb, 'mail() formularza'); } catch (Throwable $e) { return ['droga' => 'mail-ovh', 'blad' => $e->getMessage()]; }
+    }
+    $nadawca = formularze_nadawca((string)($ks['mail_nadawca'] ?? ''));
+    if (preg_match('/^(.*\S)\s*<([^>]+)>$/', $nadawca, $m)) $nadawca = '=?UTF-8?B?' . base64_encode($m[1]) . '?= <' . $m[2] . '>';
+    $naglowki = array_filter([
+        $nadawca !== '' ? 'From: ' . $nadawca : null,
+        filter_var($odpowiedz, FILTER_VALIDATE_EMAIL) ? 'Reply-To: ' . $odpowiedz : null,
+        'MIME-Version: 1.0', 'Content-Type: text/plain; charset=UTF-8', 'Content-Transfer-Encoding: 8bit',
+    ]);
+    $arg = [$do, '=?UTF-8?B?' . base64_encode($temat) . '?=', $tekst, implode("\r\n", $naglowki)];
+    $ok = is_callable($kb['_test_mail'] ?? null) ? (bool)($kb['_test_mail'])(...$arg) : @mail(...$arg);
+    return ['droga' => 'mail-ovh', 'blad' => $ok ? null : 'mail() nie przyjął'];
+}
+
+/** Numer z formularza → adres tel: (+48 dla 9 cyfr, „+” zachowany, inaczej same cyfry). */
+function formularze_tel(string $telefon): string {
+    $cyfry = (string)preg_replace('/\D/', '', $telefon);
+    if (strlen($cyfry) === 9) return 'tel:+48' . $cyfry;
+    return 'tel:' . (str_starts_with(ltrim($telefon), '+') ? '+' : '') . $cyfry;
+}
+
+/** Słownik z buildu (lib/staz.json ← src/data/staz.ts): opcje (pole → wartość → tekst jak na stronie) i terminy (wartość → nazwa). */
+function formularze_staz_slownik(?string $plik = null): array {
+    $plik ??= __DIR__ . '/staz.json';
+    $j = is_file($plik) ? json_decode((string)file_get_contents($plik), true) : null;
+    return is_array($j) ? ['opcje' => (array)($j['opcje'] ?? []), 'terminy' => (array)($j['terminy'] ?? [])] : ['opcje' => [], 'terminy' => []];
+}
+
+/** „{{” / „}}” z tekstu kandydatki rozbite (szablon frontu uznałby je za niewypełnione pola i przeszedł na HTML zapasowy). */
+function formularze_bez_klamer(string $s): string {
+    return str_replace(['{{', '}}'], ["{\u{200B}{", "}\u{200B}}"], $s);
+}
+
+/**
+ * Treść powiadomienia o zgłoszeniu na staż (#433, Bartek 28.11: „poproszę o style”; wygląd: Kinger Szarfa / Front 2):
+ * dane do szablonu powiadomień gabinetu (bon_powiadom_html_dane → lib/mail-powiadomienie.tpl, bez szablonu – zapasowy
+ * bon_mail_szablon w wariancie wewnętrznym) i ten sam tekst co bon_powiadom_tekst. Ustalenia Kingera:
+ *  - temat „Zgłoszenie na staż – {imię}”, „co” = jedno zdanie (= preheader), „dalej” puste (bez wymyślonego terminu oddzwonienia);
+ *  - pola w kolejności kto → kontakt → co wybrał: Imię i nazwisko, Telefon, E-mail, Termin, potem reszta formularza tymi samymi
+ *    etykietami i odpowiedziami co na stronie (staz.json); puste pomijane;
+ *  - przycisk „Zadzwoń: numer” (tel:), bez telefonu „Odpisz” (mailto:); drobny druk tylko techniczny: data, nr w bazie / CSV awaryjny.
+ * $d = pola z zgloszenie-staz.php; $zapis: baza | csv | brak; $bezBazy = pusty db_dsn (CSV z wyboru, nie z awarii);
+ * $nr = numer wiersza w bazie (lastInsertId); $kiedy = chwila zgłoszenia (czas polski).
+ */
+function formularze_staz_tresc(array $d, string $zapis, bool $bezBazy, ?array $slownik = null, ?string $nr = null, ?string $kiedy = null): array {
+    $sl = $slownik ?? formularze_staz_slownik();
+    $s = static fn(string $pole) => formularze_bez_klamer(trim((string)($d[$pole] ?? '')));
+    $odp = static fn(string $pole) => (string)($sl['opcje'][$pole][trim((string)($d[$pole] ?? ''))] ?? $s($pole));
+    $imie = $s('imie');
+    $termin = trim((string)($d['termin'] ?? ''));
+    $rezerwa = str_ends_with($termin, '-rezerwa');
+    $wartoscTerminu = $rezerwa ? substr($termin, 0, -8) : $termin;
+    $nazwaTerminu = $termin === 'kolejny' ? 'kolejny termin (bez wyboru daty)'
+        : 'Staż ' . (string)preg_replace('/ r\.$/u', "\u{00A0}r.", formularze_bez_klamer((string)($sl['terminy'][$wartoscTerminu] ?? $wartoscTerminu))) . ($rezerwa ? ' – lista rezerwowa' : '');
+    $pola = [
+        ['Imię i nazwisko', $imie],
+        ['Telefon', $s('telefon')],
+        ['E-mail', $s('email')],
+        ['Termin', $nazwaTerminu],
+        ['Czy masz za sobą kurs podologiczny?', $odp('kurs')],
+        ['Jaki kurs i kiedy?', $s('kurs_opis')],
+        ['Czym się teraz zajmujesz?', $odp('zajecie')],
+        ['Czy wykonujesz już zabiegi na stopach?', $odp('zabiegi')],
+        ['Jak chcesz sfinansować staż?', $odp('dofinansowanie')],
+        ['Miejscowość', $s('miejscowosc')],
+        ['Chcesz coś dodać?', $s('wiadomosc')],
+        ['Chce informacji o kolejnych terminach', !empty($d['zgoda_terminy']) ? 'tak' : ''],
+        // #541: kanał – odpowiedź kandydatki i źródło wejścia z linku (utm: source/medium/campaign/content)
+        ['Skąd wiesz o stażu?', $odp('skad')],
+        ['Wejście z linku', $s('wejscie')],
+    ];
+    $pola = array_values(array_filter($pola, static fn($p) => $p[1] !== ''));
+    $przycisk = $s('telefon') !== '' ? ['Zadzwoń: ' . $s('telefon'), formularze_tel($s('telefon'))]
+        : (filter_var($s('email'), FILTER_VALIDATE_EMAIL) ? ['Odpisz', 'mailto:' . $s('email')] : null);
+    $zapisTekst = match (true) {
+        $zapis === 'baza' => 'baza' . ($nr !== null && $nr !== '' ? ', nr ' . $nr : ''),
+        $zapis === 'csv' && $bezBazy => 'zapis CSV (baza niepodłączona)',
+        $zapis === 'csv' => 'zapis awaryjny CSV (baza nie odpowiedziała)',
+        default => 'brak zapisu – zgłoszenie jest tylko w tym mailu',
+    };
+    $dane = [
+        'co' => 'Nowe zgłoszenie na staż podologiczny: ' . $imie . '.',
+        'pola' => $pola,
+        'dalej' => '',
+        'przycisk' => $przycisk,
+        'drobny' => [['Zgłoszono', $kiedy ?? (new DateTimeImmutable('now', new DateTimeZone('Europe/Warsaw')))->format('Y-m-d H:i')], ['Zapis', $zapisTekst]],
+    ];
+    $dane['preheader'] = $dane['co'];
+    // w tekście przycisk bez numeru („Zadzwoń: tel:+48…”) – numer stoi już w wierszu „Telefon”
+    $daneTekst = $dane;
+    if (is_array($przycisk) && str_starts_with($przycisk[0], 'Zadzwoń')) $daneTekst['przycisk'] = ['Zadzwoń', $przycisk[1]];
+    $tekst = function_exists('bon_powiadom_tekst') ? bon_powiadom_tekst($daneTekst)
+        : $dane['co'] . "\n\n" . implode("\n", array_map(static fn($p) => $p[0] . ': ' . $p[1], $pola)) . "\n\n"
+          . implode("\n", array_map(static fn($p) => $p[0] . ': ' . $p[1], $dane['drobny'])) . "\n";
+    return ['temat' => 'Zgłoszenie na staż – ' . $imie, 'tekst' => $tekst, 'dane' => $dane];
+}
+
+/** Błąd Mailjeta do dziennika: z „Mailjet HTTP 400: {json}” tylko kod i ErrorMessage (log.php tnie napisy do 120 znaków). */
+function formularze_blad_krotko(?string $blad): ?string {
+    if ($blad === null) return null;
+    if (preg_match('/^Mailjet HTTP (\d+)/', $blad, $m)) {
+        $msg = preg_match('/"ErrorMessage"\s*:\s*"([^"]{0,90})/', $blad, $e) ? $e[1] : '';
+        return 'Mailjet HTTP ' . $m[1] . ($msg !== '' ? ': ' . $msg : '');
+    }
+    return mb_substr($blad, 0, 110);
+}
+
+/** Ostatnie wyniki odbiorców: „wysłane” = bez błędu albo SMTP zerwany po treści (mail mógł dojść – bez ponawiania). */
+function formularze_wyslano(array $wyniki): bool {
+    return $wyniki !== [] && !array_filter($wyniki, static fn($w) => $w['blad'] !== null && empty($w['mozliwe_wyslane']));
+}
+
+/**
+ * Dzienny limit wysyłek formularzy przez Mailjeta (przegląd #436, blokujące): rezerwuje $ile wysyłek w dniu (czas polski);
+ * false = limit wyczerpany – wtedy od razu SMTP OVH. Licznik w pliku w katalogu konfigu formularzy.
+ */
+function formularze_mailjet_dzien_ok(string $katalog, int $max, int $ile, ?int $teraz = null): bool {
+    if ($max <= 0) return false;
+    $dzien = (new DateTimeImmutable('@' . ($teraz ?? time())))->setTimezone(new DateTimeZone('Europe/Warsaw'))->format('Y-m-d');
+    $f = @fopen(rtrim($katalog, '/\\') . '/formularze-mailjet-dzien.json', 'c+');
+    if (!$f) return false; // bez licznika – bezpieczniej nie ruszać przydziału bonów (SMTP)
+    try {
+        flock($f, LOCK_EX);
+        $d = json_decode((string)stream_get_contents($f), true);
+        $n = is_array($d) && ($d['dzien'] ?? '') === $dzien ? (int)($d['wyslano'] ?? 0) : 0;
+        $ok = $n + $ile <= $max;
+        if ($ok) $n += $ile;
+        ftruncate($f, 0);
+        rewind($f);
+        fwrite($f, json_encode(['dzien' => $dzien, 'wyslano' => $n]));
+        return $ok;
+    } finally {
+        flock($f, LOCK_UN);
+        fclose($f);
+    }
+}
+
+/**
+ * Powiadomienie o zgłoszeniu do wszystkich adresów z konfigu formularzy ($ks['mail_do']), Reply-To = zgłaszający.
+ * $kb = klucze wysyłki z konfigu bonów (formularze_konfig_bonow), $ks = konfig formularzy, $dane = dane do szablonu gabinetu
+ * (formularze_staz_tresc; bez nich prosty HTML z tekstu), $mailjet = false (dzienny limit) → od razu SMTP.
+ * Kolejność na odbiorcę: Mailjet → (jawny błąd) SMTP OVH → (błąd) mail() hostingu. Zwraca ['wyslano' => bool, 'wyniki' => […]].
+ */
+function formularze_wyslij(array $kb, array $ks, string $temat, string $tekst, string $odpowiedz, ?array $dane = null, bool $mailjet = true): array {
+    $odp = filter_var($odpowiedz, FILTER_VALIDATE_EMAIL) ? $odpowiedz : '';
+    $nadawca = formularze_nadawca((string)($ks['mail_nadawca'] ?? '')) ?: (string)($kb['mail_nadawca'] ?? '');
+    $kbM = array_replace($kb, ['mail_nadawca' => $nadawca, 'mail_odpowiedz' => $odp]);
+    // SMTP: nadawca bonów (mail_nadawca = mail_smtp_user, sprawdzone na produkcji) – adres z konfigu formularzy tylko w Mailjecie
+    $kbS = array_replace($kb, ['mail_odpowiedz' => $odp]);
+    $html = $dane !== null ? bon_powiadom_html_dane($kb, $temat, $dane)
+        : bon_mail_szablon('Formularz na stronie', bon_mail_tekst_na_html($tekst), [], true);
+    $wyniki = [];
+    foreach (array_values(array_filter((array)($ks['mail_do'] ?? []), 'is_string')) as $do) {
+        if ($mailjet && !bon_zapas_wymuszony($kbM)) {
+            $o = bon_mailjet_wyslij($kbM, $do, $temat, $tekst, $html, []);
+            $w = ['droga' => 'mailjet', 'http' => (int)($o['http'] ?? 0), 'id' => array_values((array)($o['id'] ?? [])), 'proby' => (int)($o['proby'] ?? 0),
+                'blad' => formularze_blad_krotko($o['blad'] === null ? null : (string)$o['blad'])];
+        } else {
+            $w = ['droga' => 'mailjet', 'blad' => $mailjet ? 'test zapasu (mail_zapas_test_do)' : 'dzienny limit Mailjeta dla formularzy', 'http' => 0];
+        }
+        if ($w['blad'] !== null && bon_zapas_wlaczony($kbS)) {
+            $w = ['mj_blad' => $w['blad'], 'mj_http' => $w['http']] + formularze_smtp($kbS, $do, $temat, $tekst, $html);
+        }
+        if ($w['blad'] !== null && empty($w['mozliwe_wyslane'])) {
+            // przegląd #436 pkt 2: ostatni ratunek – mail() hostingu (zwykły tekst), działał przed zmianą
+            $w = ['wczesniej' => (string)$w['blad']] + formularze_mail_hostingu($kb, $ks, $do, $temat, $tekst, $odp);
+        }
+        $wyniki[] = $w;
+    }
+    return ['wyslano' => formularze_wyslano($wyniki), 'wyniki' => $wyniki];
+}
+
+/**
+ * Limit powiadomień (formularz publiczny, bez logowania): najwyżej $naIp z jednego IP i $razem łącznie w oknie $oknoS.
+ * Ponad limit zgłoszenie i tak się zapisuje (baza/CSV), tylko bez maila. IP jako HMAC z solą (bez soli skrót dałby się odwrócić).
+ * → ['ok' => bool, 'ponad' => ile zgłoszeń ponad limit w oknie, 'powiadom' => true raz na okno (zbiorcze powiadomienie gabinetu)].
+ */
+function formularze_limit(string $katalog, string $ip, string $sol, int $naIp = 5, int $razem = 30, int $oknoS = 3600, ?int $teraz = null): array {
+    $teraz ??= time();
+    $f = @fopen(rtrim($katalog, '/\\') . '/formularze-limit.json', 'c+');
+    if (!$f) return ['ok' => true, 'ponad' => 0, 'powiadom' => false]; // bez pliku – lepiej wysłać niż zgubić powiadomienie
+    try {
+        flock($f, LOCK_EX);
+        $d = json_decode((string)stream_get_contents($f), true);
+        $d = is_array($d) && isset($d['wpisy']) ? $d : ['wpisy' => [], 'ponad' => [], 'powiadomiono' => 0];
+        $wpisy = array_values(array_filter((array)$d['wpisy'], static fn($w) => is_array($w) && (int)($w[0] ?? 0) > $teraz - $oknoS));
+        $ponad = array_values(array_filter((array)($d['ponad'] ?? []), static fn($t) => (int)$t > $teraz - $oknoS));
+        $klucz = substr(hash_hmac('sha256', $ip, 'formularze-limit|' . $sol), 0, 16);
+        $ok = count(array_filter($wpisy, static fn($w) => ($w[1] ?? '') === $klucz)) < $naIp && count($wpisy) < $razem;
+        $powiadom = false;
+        if ($ok) $wpisy[] = [$teraz, $klucz];
+        else {
+            $ponad[] = $teraz;
+            if ((int)($d['powiadomiono'] ?? 0) <= $teraz - $oknoS) { $powiadom = true; $d['powiadomiono'] = $teraz; }
+        }
+        ftruncate($f, 0);
+        rewind($f);
+        fwrite($f, json_encode(['wpisy' => $wpisy, 'ponad' => $ponad, 'powiadomiono' => (int)($d['powiadomiono'] ?? 0)]));
+        return ['ok' => $ok, 'ponad' => count($ponad), 'powiadom' => $powiadom];
+    } finally {
+        flock($f, LOCK_UN);
+        fclose($f);
+    }
+}
+
+/** Dziennik zdarzeń bonów (log.php): wynik wysyłki bez danych osobowych i bez adresów odbiorców. */
+function formularze_zapisz_wynik(array $kb, string $formularz, string $zapis, array $wynik, string $etap = 'wysylka'): void {
+    bon_zdarzenie($kb, 'formularz-wysylka', ['formularz' => $formularz, 'etap' => $etap, 'zapis' => $zapis,
+        'odbiorcow' => count((array)($wynik['wyniki'] ?? [])), 'wyslano' => (bool)($wynik['wyslano'] ?? false), 'wyniki' => (array)($wynik['wyniki'] ?? [])]);
+}

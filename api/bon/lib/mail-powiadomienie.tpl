@@ -61,7 +61,7 @@
 <!--DROBNY-->        <p style="margin:0;font-family:Lato, 'Segoe UI', Helvetica, Arial, sans-serif;font-size:13px;line-height:1.5;color:#3E6863;word-break:break-all">{{ETYKIETA}}: {{WARTOSC}}</p>
 <!--/DROBNY-->      </div>
 
-      <!--GABINET--><p style="margin:18px 0 0;font-family:Lato, 'Segoe UI', Helvetica, Arial, sans-serif;font-size:14px;line-height:1.5;color:#3E6863">System bonów · <a href="https://www.ewa-gabinet.pl" style="color:#17504B;text-decoration:underline">ewa-gabinet.pl</a></p><!--/GABINET-->
+      <!--GABINET--><p style="margin:18px 0 0;font-family:Lato, 'Segoe UI', Helvetica, Arial, sans-serif;font-size:14px;line-height:1.5;color:#3E6863">Powiadomienie ze strony · <a href="https://www.ewa-gabinet.pl" style="color:#17504B;text-decoration:underline">ewa-gabinet.pl</a></p><!--/GABINET-->
     </td></tr>
   </table>
   <!--KLIENT--><p style="margin:14px 0 0;font-family:Lato, 'Segoe UI', Helvetica, Arial, sans-serif;font-size:13px;line-height:1.5;color:#3E6863">EWA Gabinet Kosmetyczno-Podologiczny, ul. ks. Piotra Skargi 72, 95-200 Pabianice</p><!--/KLIENT-->

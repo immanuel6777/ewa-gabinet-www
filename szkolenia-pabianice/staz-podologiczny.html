@@ -3285,7 +3285,7 @@
   <div class="lider-tresc" data-astro-cid-l3voqyqu>
     
     <ul class="liczby" data-astro-cid-l3voqyqu>
-      <li data-wjazd style="--kol:0" data-astro-cid-l3voqyqu><strong data-astro-cid-l3voqyqu>20</strong><span data-astro-cid-l3voqyqu>lat w podologii</span></li><li data-wjazd style="--kol:1" data-astro-cid-l3voqyqu><strong data-astro-cid-l3voqyqu>5,0</strong><span data-astro-cid-l3voqyqu>średnia z 260 opinii</span></li><li data-wjazd style="--kol:2" data-astro-cid-l3voqyqu><strong data-astro-cid-l3voqyqu>2006</strong><span data-astro-cid-l3voqyqu>certyfikat „Zdrowe Stopy”</span></li>
+      <li data-wjazd style="--kol:0" data-astro-cid-l3voqyqu><strong data-astro-cid-l3voqyqu>20</strong><span data-astro-cid-l3voqyqu>lat w podologii</span></li><li data-wjazd style="--kol:1" data-astro-cid-l3voqyqu><strong data-astro-cid-l3voqyqu>5,0</strong><span data-astro-cid-l3voqyqu>średnia z 278 opinii</span></li><li data-wjazd style="--kol:2" data-astro-cid-l3voqyqu><strong data-astro-cid-l3voqyqu>2006</strong><span data-astro-cid-l3voqyqu>certyfikat „Zdrowe Stopy”</span></li>
     </ul>
     <p class="akapit" data-astro-cid-l3voqyqu>Podolog, od ponad 20 lat prowadzi gabinet w Pabianicach. Na co dzień zajmuje się m.in. wrastającymi paznokciami, stopą cukrzycową, grzybicą paznokci i zmianami skóry stóp. Szkoli kosmetyczki i podologów, a w jej gabinecie praktyki odbywają też studentki kierunkowych uczelni.</p>
     <ul class="potwierdzenia" aria-label="Kwalifikacje w skrócie" data-astro-cid-l3voqyqu>
@@ -3785,6 +3785,13 @@ Beata M. Stażystka<span class="cudzyslow zam" aria-hidden="true" data-astro-cid
       <span class="etykieta" data-astro-cid-lfvrronx>Jaki kurs i kiedy? <span class="opcja" data-astro-cid-lfvrronx>(nieobowiązkowo)</span></span>
       <input name="kurs_opis" type="text" maxlength="300" data-astro-cid-lfvrronx>
     </label>
+    <!-- #541: na wierzchu (nie w „Powiedz nam więcej”), bo z odpowiedzi liczymy, który kanał daje dobre zgłoszenia -->
+    <fieldset class="wybory chipy" data-astro-cid-lfvrronx>
+      <legend class="etykieta" data-astro-cid-lfvrronx>Skąd wiesz o stażu? <span class="opcja" data-astro-cid-lfvrronx>(nieobowiązkowo)</span></legend>
+      <label class="wybor" data-astro-cid-lfvrronx><input type="radio" name="skad" value="facebook" data-astro-cid-lfvrronx><span data-astro-cid-lfvrronx>Facebook (grupa lub post)</span></label><label class="wybor" data-astro-cid-lfvrronx><input type="radio" name="skad" value="instagram" data-astro-cid-lfvrronx><span data-astro-cid-lfvrronx>Instagram</span></label><label class="wybor" data-astro-cid-lfvrronx><input type="radio" name="skad" value="google" data-astro-cid-lfvrronx><span data-astro-cid-lfvrronx>Google</span></label><label class="wybor" data-astro-cid-lfvrronx><input type="radio" name="skad" value="bur" data-astro-cid-lfvrronx><span data-astro-cid-lfvrronx>Baza Usług Rozwojowych (BUR)</span></label><label class="wybor" data-astro-cid-lfvrronx><input type="radio" name="skad" value="polecenie" data-astro-cid-lfvrronx><span data-astro-cid-lfvrronx>Z polecenia</span></label><label class="wybor" data-astro-cid-lfvrronx><input type="radio" name="skad" value="hurtownia" data-astro-cid-lfvrronx><span data-astro-cid-lfvrronx>Hurtownia lub sklep podologiczny</span></label><label class="wybor" data-astro-cid-lfvrronx><input type="radio" name="skad" value="gabinet" data-astro-cid-lfvrronx><span data-astro-cid-lfvrronx>Z gabinetu (byłam na wizycie)</span></label><label class="wybor" data-astro-cid-lfvrronx><input type="radio" name="skad" value="inne" data-astro-cid-lfvrronx><span data-astro-cid-lfvrronx>Inne</span></label>
+    </fieldset>
+    <!-- #541: źródło wejścia (utm_* z pierwszej strony w tej karcie przeglądarki) – wypełnia motion.ts; bez JS zostaje puste -->
+    <input type="hidden" name="wejscie" value="" data-wejscie data-astro-cid-lfvrronx>
     <!-- pola nieobowiązkowe zwinięte (Bartek 2026-11-19); motion.ts otwiera, gdy serwer zgłosi w nich błąd -->
     <details class="wiecej" data-akordeon-staz data-astro-cid-lfvrronx>
       <summary data-astro-cid-lfvrronx><span data-astro-cid-lfvrronx>Powiedz nam więcej o sobie <span class="opcja" data-astro-cid-lfvrronx>(nieobowiązkowo, przyspieszy rozmowę)</span></span><span class="plus" aria-hidden="true" data-astro-cid-lfvrronx><span data-astro-cid-lfvrronx></span></span></summary>
@@ -4038,7 +4045,7 @@ Beata M. Stażystka<span class="cudzyslow zam" aria-hidden="true" data-astro-cid
       <div class="wiersz-spol" data-astro-cid-oenwriqq>
         <a class="opinie" href="https://www.google.com/maps?cid=5218029872435683584" target="_blank" rel="noopener" data-astro-cid-oenwriqq>
           <span class="gwiazdka" aria-hidden="true" data-astro-cid-oenwriqq>★</span>
-          <span data-astro-cid-oenwriqq><strong data-astro-cid-oenwriqq>5,0</strong> · 59 opinii w Google</span>
+          <span data-astro-cid-oenwriqq><strong data-astro-cid-oenwriqq>5,0</strong> · 69 opinii w Google</span>
         </a>
         <div class="social social-m" data-astro-cid-oenwriqq>
           <a href="https://www.facebook.com/profile.php?id=100077334829831" target="_blank" rel="noopener" aria-label="Facebook" data-astro-cid-oenwriqq><svg width="22" height="22" viewBox="0 0 24 24" aria-hidden="true" focusable="false" fill="currentColor">
@@ -4658,6 +4665,6 @@ Beata M. Stażystka<span class="cudzyslow zam" aria-hidden="true" data-astro-cid
     </div>
   </section>
 
-    <script type="module" src="/_astro/Baza.astro_astro_type_script_index_0_lang.DeLjcMdd.js"></script>
+    <script type="module" src="/_astro/Baza.astro_astro_type_script_index_0_lang.CGkW7GGG.js"></script>
   </body>
 </html>

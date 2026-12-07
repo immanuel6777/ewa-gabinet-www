@@ -11,7 +11,8 @@
 //  - sesja w bazie (voucher_sessions): w ciasteczku losowy token, w bazie jego SHA-256; przy każdym logowaniu NOWY token
 //    (to samo, co daje session_regenerate_id – sesji PHP nie używamy, bo OVH czyści je po kilkudziesięciu minutach,
 //    a „zapamiętaj to urządzenie” ma działać 90 dni),
-//  - limit nieudanych prób: 5 na 15 min na login+IP i 20 na samo IP,
+//  - limit nieudanych prób: 5 na 15 min na login+IP i 20 na samo IP, 10 na sam login – a z ciasteczkiem zaufanego
+//    urządzenia (#409) zamiast tego 10 na to urządzenie i 20 na wszystkie zaufane urządzenia loginu,
 //  - POST tylko jako JSON z nagłówkiem X-CSRF (token z sesji) i z tej samej domeny (Origin) – lib/panel-http.php,
 //  - realizacja: transakcja + SELECT … FOR UPDATE (MySQL) + UPDATE z warunkiem na stare saldo (oba silniki),
 //    client_token UNIQUE (podwójne kliknięcie nie odejmuje 2×), ceny liczone z uslugi.json – nigdy z przeglądarki.
@@ -34,6 +35,9 @@ function bon_panel_konfig(array $k): array {
         'panel_limit_login_ip' => 5,
         'panel_limit_ip' => 20,
         'panel_limit_login' => 10, // Z3: nieudane próby na sam login (z dowolnych adresów) w oknie; do decyzji Bartka
+        'panel_limit_urzadzenie' => 10, // #409 (REVIEW-2 nr 5): nieudane próby z zaufanego urządzenia (zamiast limitu na sam login)
+        'panel_limit_urzadzenia_login' => 20, // #409: nieudane próby ze WSZYSTKICH zaufanych urządzeń jednego loginu (pułap)
+        'panel_urzadzenie_dni' => 180, // #409: jak długo przeglądarka po udanym logowaniu jest „zaufanym urządzeniem” tego konta
         'panel_limit_fragment' => 30, // karta #201: wyszukiwania po fragmencie na konto w oknie panel_limit_okno_min
 
         'panel_limit_okno_min' => 15,
@@ -45,12 +49,81 @@ function bon_panel_ip_klucz(array $k, string $co): string {
     return hash('sha256', $co . '|' . ($k['easytools_webhook_sekret'] ?? '') . '|panel');
 }
 
+// --- #409 (REVIEW-2 nr 5): zaufane urządzenie ---
+// Limit 10 nieudanych prób na sam login (Z3) blokował też pracownika: obcy, który zna login, z 11 adresów zamykał logowanie
+// na 15 min. Przeglądarka, która na to konto już się dobrze zalogowała, dostaje podpisane ciasteczko (osobne na każdy login:
+// bon_panel_urzadzenie_nazwa – wspólny komputer w gabinecie ufa wszystkim kontom, które się na nim logowały; 180 dni,
+// ponawiane przy każdym udanym logowaniu). Z nim zamiast licznika na sam login działają: licznik tego urządzenia (10)
+// i wspólny licznik wszystkich urządzeń tego loginu (20) – obcy bez ciasteczka go nie rusza, a wykradzione albo stare
+// ciasteczka mają razem twardy pułap. Limity login+IP i IP bez zmian.
+// Podpis obejmuje login, wersję hasła i odcisk hasha hasła: zmiana hasła (też w konfigu), hasło tymczasowe i „Wyloguj ze
+// wszystkich urządzeń” odbierają zaufanie do następnego udanego logowania. Klucz: sekret webhooka Easytools + hasło bazy
+// (samo konto w Easytools nie wystarczy, żeby podrobić ciasteczko). Bez sekretu webhooka (albo z wartością WKLEJ…) – wyłączone.
+const BON_PANEL_URZADZENIE = 'bon_panel_urz_';
+
+function bon_panel_urzadzenie_klucz(array $k): ?string {
+    $s = trim((string)($k['easytools_webhook_sekret'] ?? ''));
+    if (strlen($s) < 16 || str_starts_with($s, 'WKLEJ')) return null;
+    return hash('sha256', 'panel-urzadzenie|' . $s . '|' . (string)($k['db_haslo'] ?? ''), true);
+}
+
+/** Nazwa ciasteczka zaufanego urządzenia dla loginu (bez loginu jawnie w nazwie); null = funkcja wyłączona. */
+function bon_panel_urzadzenie_nazwa(array $k, string $login): ?string {
+    $klucz = bon_panel_urzadzenie_klucz($k);
+    return $klucz === null ? null : BON_PANEL_URZADZENIE . substr(hash_hmac('sha256', 'nazwa|' . $login, $klucz), 0, 12);
+}
+
+function bon_panel_urzadzenie_odcisk(?array $konto): string {
+    return substr(hash('sha256', (string)($konto['haslo'] ?? '')), 0, 16);
+}
+
+function bon_panel_urzadzenie_podpis(string $klucz, string $login, int $wydano, int $wersja, string $id, string $odcisk): string {
+    return hash_hmac('sha256', "v1|$login|$wydano|$wersja|$id|$odcisk", $klucz);
+}
+
+/** Ciasteczko zaufanego urządzenia dla konta (po udanym logowaniu): ['nazwa', 'wartosc', 'wygasa']; null = funkcja wyłączona. */
+function bon_panel_urzadzenie_wydaj(array $k, string $login, ?array $konto, DateTimeImmutable $teraz): ?array {
+    $k = bon_panel_konfig($k);
+    $klucz = bon_panel_urzadzenie_klucz($k);
+    if ($klucz === null || !$konto) return null;
+    $wydano = $teraz->getTimestamp();
+    $wersja = (int)($konto['wersja'] ?? 0);
+    $id = bin2hex(random_bytes(12));
+    $wartosc = implode('.', ['v1', rtrim(strtr(base64_encode($login), '+/', '-_'), '='), $wydano, $wersja, $id,
+        bon_panel_urzadzenie_podpis($klucz, $login, $wydano, $wersja, $id, bon_panel_urzadzenie_odcisk($konto))]);
+    return ['nazwa' => (string)bon_panel_urzadzenie_nazwa($k, $login), 'wartosc' => $wartosc, 'wygasa' => $wydano + (int)$k['panel_urzadzenie_dni'] * 86400];
+}
+
+/**
+ * Id zaufanego urządzenia, gdy ciasteczko jest ważne dla TEGO loginu (login, wiek, konto aktywne, wersja i odcisk hasła,
+ * podpis); inaczej null. Konto i tak czyta potem logowanie, więc odczyt tutaj nie zdradza, czy login istnieje.
+ */
+function bon_panel_urzadzenie_id(array $k, PDO $pdo, ?string $wartosc, string $login, DateTimeImmutable $teraz): ?string {
+    $k = bon_panel_konfig($k);
+    $klucz = bon_panel_urzadzenie_klucz($k);
+    if ($klucz === null || $wartosc === null || $wartosc === '' || strlen($wartosc) > 300) return null;
+    $cz = explode('.', $wartosc);
+    if (count($cz) !== 6 || $cz[0] !== 'v1' || !ctype_digit($cz[2]) || !ctype_digit($cz[3]) || !preg_match('/^[0-9a-f]{24}$/', $cz[4])
+        || !preg_match('/^[0-9a-f]{64}$/', $cz[5])) return null;
+    $loginC = (string)base64_decode(strtr($cz[1], '-_', '+/'), true);
+    if (!hash_equals($login, $loginC)) return null; // ciasteczko konta „karolina” nie pomaga loginowi „bartek”
+    [$wydano, $wersja, $id] = [(int)$cz[2], (int)$cz[3], $cz[4]];
+    $wiek = $teraz->getTimestamp() - $wydano;
+    if ($wiek < -300 || $wiek > (int)$k['panel_urzadzenie_dni'] * 86400) return null;
+    $konto = bon_panel_konto($k, $pdo, $login);
+    if (!$konto || !$konto['aktywne'] || (int)($konto['wersja'] ?? 0) !== $wersja) return null;
+    if (!hash_equals(bon_panel_urzadzenie_podpis($klucz, $login, $wydano, $wersja, $id, bon_panel_urzadzenie_odcisk($konto)), $cz[5])) return null;
+    return $id;
+}
+
 // --- logowanie ---
 
 /**
- * Zwraca [kod HTTP, odpowiedź, ?ciasteczko]. Ciasteczko: ['wartosc' => token, 'wygasa' => unix albo 0 (do zamknięcia przeglądarki)].
+ * Zwraca [kod HTTP, odpowiedź, ?ciasteczko]. Ciasteczko: ['wartosc' => token, 'wygasa' => unix albo 0 (do zamknięcia przeglądarki),
+ * 'urzadzenie' => ?['nazwa', 'wartosc', 'wygasa'] – #409: ciasteczko zaufanego urządzenia]. $urzadzenie = wartość ciasteczka
+ * zaufanego urządzenia TEGO loginu z żądania (nazwa: bon_panel_urzadzenie_nazwa).
  */
-function bon_panel_zaloguj(array $k, PDO $pdo, string $login, string $haslo, bool $zapamietaj, string $ip, ?DateTimeImmutable $teraz = null): array {
+function bon_panel_zaloguj(array $k, PDO $pdo, string $login, string $haslo, bool $zapamietaj, string $ip, ?DateTimeImmutable $teraz = null, ?string $urzadzenie = null): array {
     $k = bon_panel_konfig($k);
     $teraz ??= bon_teraz();
     $login = strtolower(trim($login));
@@ -61,20 +134,26 @@ function bon_panel_zaloguj(array $k, PDO $pdo, string $login, string $haslo, boo
     // bon_limit_ok), więc równoległe żądania nie przejdą razem przez limit. Trzy liczniki w oknie 15 min: login+IP (5), IP (20)
     // i sam login niezależnie od IP (10, z alertem). IPv6 liczone sieciami /64. Udane logowanie oddaje swoją rezerwację.
     // Zapamiętane urządzenie (ciasteczko 90 dni) nie loguje się hasłem, więc limit na login go nie blokuje.
+    // #409: z ważnym ciasteczkiem zaufanego urządzenia zamiast licznika samego loginu działają licznik TEGO urządzenia i wspólny
+    // pułap urządzeń loginu (rezerwacja i oddanie na tych samych licznikach; licznik loginu i jego alert zostają nietknięte).
     $okno = (int)$k['panel_limit_okno_min'] * 60;
     $grupa = bon_ip_grupa($ip);
-    $liczniki = [
+    $urzId = bon_panel_urzadzenie_id($k, $pdo, $urzadzenie, $login, $teraz);
+    $licznikiKonta = $urzId !== null
+        ? [['urzadzenie|' . $urzId, 'panel-urzadzenie', (int)$k['panel_limit_urzadzenie']],
+           ['urzadzenia|' . $login, 'panel-urzadzenia-login', (int)$k['panel_limit_urzadzenia_login']]]
+        : [['login|' . $login, 'panel-login', (int)$k['panel_limit_login']]];
+    $liczniki = array_merge([
         ['login|' . $login . '|' . $grupa, 'panel-login-ip', (int)$k['panel_limit_login_ip']],
         [$grupa, 'panel-ip', (int)$k['panel_limit_ip']],
-        ['login|' . $login, 'panel-login', (int)$k['panel_limit_login']],
-    ];
+    ], $licznikiKonta);
     $przekroczony = null;
     foreach ($liczniki as [$klucz, $cel, $max]) {
         if (!bon_limit_ok($pdo, $k, $klucz, $cel, $max, $okno)) $przekroczony ??= $cel;
     }
     if ($przekroczony !== null) {
         // alert raz na okno: dokładnie jedno żądanie widzi licznik loginu = limit + 1 (zwiększanie atomowe)
-        if (bon_limit_licznik($pdo, $k, 'login|' . $login, 'panel-login', $okno) === (int)$k['panel_limit_login'] + 1) {
+        if ($urzId === null && bon_limit_licznik($pdo, $k, 'login|' . $login, 'panel-login', $okno) === (int)$k['panel_limit_login'] + 1) {
             // #220: imię właściciela konta obok loginu (login może być wpisany przez obcego – wtedy „takiego konta nie ma”)
             $kontoL = bon_panel_konto($k, $pdo, $login);
             $imieL = trim((string)($kontoL['imie'] ?? ''));
@@ -82,7 +161,12 @@ function bon_panel_zaloguj(array $k, PDO $pdo, string $login, string $haslo, boo
                 'co' => 'Ponad ' . (int)$k['panel_limit_login'] . ' nieudanych prób logowania w ciągu ' . (int)$k['panel_limit_okno_min']
                     . ' minut (z różnych adresów). Logowanie hasłem na to konto jest wstrzymane do końca okna.',
                 'pola' => [['Konto', $kontoL ? ($imieL !== '' && $imieL !== $login ? "$imieL (login: $login)" : $login) : "„{$login}” – takiego konta w panelu nie ma"]],
-                'dalej' => 'Zalogowane urządzenia („zapamiętaj”) działają dalej. Jeśli to nie pracownik – zmień hasło konta w konfigu.',
+                // #409 (przegląd PR #442): nie radzić „Wyloguj wszędzie” – w czasie ataku zamknęłoby pracownikowi zaufane urządzenia
+                'dalej' => 'Zalogowane urządzenia („zapamiętaj”) i przeglądarki, z których to konto już się logowało, działają dalej – '
+                    . 'zwykle nic nie trzeba robić (ktoś zgaduje hasło, a blokada sama minie). '
+                    . (bon_konta_z_bazy($k)
+                        ? 'Hasło tymczasowe w panelu (Konta) nadaj tylko, jeśli podejrzewasz, że hasło wyciekło – wyloguje to też zaufane urządzenia.'
+                        : 'Hasło w konfigu zmień tylko, jeśli podejrzewasz, że wyciekło – odbierze to zaufanie wszystkim urządzeniom.'),
             ]);
             bon_zdarzenie($k, 'logowanie-limit-konta', ['login' => $login, 'limit' => (int)$k['panel_limit_login']]);
         }
@@ -104,7 +188,7 @@ function bon_panel_zaloguj(array $k, PDO $pdo, string $login, string $haslo, boo
     // udane logowanie: login+IP od zera (pracownik się pomylił), IP i sam login – tylko ta jedna rezerwacja wraca
     bon_limit_oddaj($pdo, $k, 'login|' . $login . '|' . $grupa, 'panel-login-ip', $okno, true);
     bon_limit_oddaj($pdo, $k, $grupa, 'panel-ip', $okno);
-    bon_limit_oddaj($pdo, $k, 'login|' . $login, 'panel-login', $okno);
+    foreach ($licznikiKonta as [$klucz, $cel]) bon_limit_oddaj($pdo, $k, $klucz, $cel, $okno); // #409: te same liczniki, które zarezerwowały
 
     $token = bin2hex(random_bytes(32));
     $csrf = bin2hex(random_bytes(32));
@@ -123,7 +207,8 @@ function bon_panel_zaloguj(array $k, PDO $pdo, string $login, string $haslo, boo
         'rezygnacje' => bon_panel_moze_rezygnacje($konto), 'csrf' => $csrf, // tryb kasy: przełącznik Kasa | Biuro dla admina i Ewy (jak GET sesja.php)
         'zmiana_hasla' => $konto['zmiana_hasla'], 'konta_z_bazy' => bon_konta_z_bazy($k), // wpis 13:20: hasło tymczasowe → najpierw własne hasło
         'pomoc' => bon_panel_pomoc($k)], // wpis 15:12
-        ['wartosc' => $token, 'wygasa' => $zapamietaj ? $wygasa->getTimestamp() : 0]];
+        ['wartosc' => $token, 'wygasa' => $zapamietaj ? $wygasa->getTimestamp() : 0,
+            'urzadzenie' => bon_panel_urzadzenie_wydaj($k, $login, $konto, $teraz)]]; // #409
 }
 
 /** Wpis 15:12: pomoc z panelem (imię i telefon z ustawień) – tylko w odpowiedziach dla zalogowanych, stopka panelu frontu. */
