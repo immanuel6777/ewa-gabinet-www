@@ -8,6 +8,7 @@
 // 4. DOPIERO POTEM mail o zgłoszeniu do adresów z konfiguracji – tą samą drogą co maile bonów (Mailjet + zapas SMTP OVH,
 //    wynik w dzienniku log.php; #433, lib: api/bon/lib/formularze.php). Gdy zgłoszenie jest już zapisane, odpowiedź idzie do
 //    przeglądarki przed wysyłką (fastcgi_finish_request), więc mail nie wydłuża czekania i nie może zepsuć zapisu.
+// 5. #579: potwierdzenie do zgłaszającej (z linkiem wypisu z informacji o kolejnych terminach → api/wypisz-staz.php).
 //
 // Hasła i adresy NIE są w repo (kod trafia do publicznego ewa-gabinet-www): plik konfiguracji leży POZA katalogiem
 // strony – na OVH obok astro-www: <katalog domowy>/konfig/formularze.php (Bartek 28.11; do końca okresu przejściowego
@@ -250,6 +251,32 @@ function powiadom(array $k, array $d, string $zapis, ?string $nr, string $katalo
     }
 }
 
+/**
+ * #579 (Bartek 7.12): potwierdzenie dla zgłaszającej – tylko gdy zgłoszenie jest zapisane, jest droga maili bonów (bez niej nie
+ * wysyłamy: mail() hostingu na obce adresy to zła bramka), limit IP przepuścił powiadomienie i to pierwsze potwierdzenie na ten adres
+ * dziś (i w dziennym limicie potwierdzeń, limit_potwierdzen_dzien, domyślnie 30). Bez mail() hostingu – tylko Mailjet i SMTP OVH. Link wypisu tylko przy zgodzie na kolejne terminy i zapisie w bazie (id). Nigdy wyjątek; wynik w log.php (etap „potwierdzenie”).
+ */
+function potwierdz(array $k, array $d, string $zapis, ?string $nr, string $katalog, array $limit): void {
+    if ($zapis === 'brak' || !$limit['ok'] || !filter_var((string)$d['email'], FILTER_VALIDATE_EMAIL)) return;
+    $kb = formularze_konfig_bonow();
+    if ($kb === null) return;
+    try {
+        $sol = (string)($kb['_sol'] ?? '');
+        if (!formularze_potwierdzenie_ok($katalog, (string)$d['email'], $sol, null, (int)($k['limit_potwierdzen_dzien'] ?? 30))) {
+            bon_zdarzenie($kb, 'formularz-wysylka', ['formularz' => 'staz', 'etap' => 'potwierdzenie-pominiete', 'zapis' => $zapis, 'powod' => 'adres już dziś potwierdzony albo dzienny limit potwierdzeń']);
+            return;
+        }
+        $link = ($d['zgoda_terminy'] && $zapis === 'baza' && $nr !== null && $nr !== '') ? formularze_wypis_link($nr, (string)$d['email'], $sol) : null;
+        $p = formularze_staz_potwierdzenie($d, $link);
+        $mailjet = formularze_mailjet_dzien_ok($katalog, (int)($k['limit_mailjet_dzien'] ?? 20), 1);
+        $w = formularze_wyslij_do($kb, $k, [(string)$d['email']], $p['temat'], $p['tekst'], $p['html'], $p['odpowiedz'], $mailjet, false);
+        formularze_zapisz_wynik($kb, 'staz', $zapis, $w, 'potwierdzenie');
+    } catch (Throwable $e) {
+        error_log('zgloszenie-staz: potwierdzenie – ' . $e->getMessage());
+        try { bon_zdarzenie($kb, 'formularz-wysylka', ['formularz' => 'staz', 'etap' => 'potwierdzenie', 'zapis' => $zapis, 'wyslano' => false] + bon_opis_bledu($e)); } catch (Throwable) {}
+    }
+}
+
 $katalogKonfigu = dirname($konfigPlik);
 if ($zapis !== 'brak') {
     $kbSol = formularze_konfig_bonow();
@@ -264,10 +291,12 @@ if ($zapis !== 'brak') {
         sukces(false);
         if ($fpm) fastcgi_finish_request(); else flush();
         powiadom($k, $d, $zapis, $nrWBazie, $katalogKonfigu, $limit);
+        potwierdz($k, $d, $zapis, $nrWBazie, $katalogKonfigu, $limit);
         exit;
     }
     @set_time_limit(60);
     powiadom($k, $d, $zapis, $nrWBazie, $katalogKonfigu, $limit);
+    potwierdz($k, $d, $zapis, $nrWBazie, $katalogKonfigu, $limit);
     sukces();
 }
 

@@ -236,15 +236,24 @@ function formularze_mailjet_dzien_ok(string $katalog, int $max, int $ile, ?int $
  * Kolejność na odbiorcę: Mailjet → (jawny błąd) SMTP OVH → (błąd) mail() hostingu. Zwraca ['wyslano' => bool, 'wyniki' => […]].
  */
 function formularze_wyslij(array $kb, array $ks, string $temat, string $tekst, string $odpowiedz, ?array $dane = null, bool $mailjet = true): array {
+    $html = $dane !== null ? bon_powiadom_html_dane($kb, $temat, $dane)
+        : bon_mail_szablon('Formularz na stronie', bon_mail_tekst_na_html($tekst), [], true);
+    return formularze_wyslij_do($kb, $ks, (array)($ks['mail_do'] ?? []), $temat, $tekst, $html, $odpowiedz, $mailjet);
+}
+
+/**
+ * Wysyłka gotowego maila (tekst + HTML) do podanych adresów tą samą drogą co powiadomienie: Mailjet (nadawca z konfigu formularzy)
+ * → (jawny błąd) SMTP OVH → (błąd) mail() hostingu. $odpowiedz = Reply-To (powiadomienie: zgłaszający; potwierdzenie #579: gabinet).
+ * $mailHostingu = false (potwierdzenie #579, przegląd PR #580): bez ostatniej deski mail() – na adres z publicznego formularza tylko Mailjet i SMTP.
+ */
+function formularze_wyslij_do(array $kb, array $ks, array $adresy, string $temat, string $tekst, string $html, string $odpowiedz, bool $mailjet = true, bool $mailHostingu = true): array {
     $odp = filter_var($odpowiedz, FILTER_VALIDATE_EMAIL) ? $odpowiedz : '';
     $nadawca = formularze_nadawca((string)($ks['mail_nadawca'] ?? '')) ?: (string)($kb['mail_nadawca'] ?? '');
     $kbM = array_replace($kb, ['mail_nadawca' => $nadawca, 'mail_odpowiedz' => $odp]);
     // SMTP: nadawca bonów (mail_nadawca = mail_smtp_user, sprawdzone na produkcji) – adres z konfigu formularzy tylko w Mailjecie
     $kbS = array_replace($kb, ['mail_odpowiedz' => $odp]);
-    $html = $dane !== null ? bon_powiadom_html_dane($kb, $temat, $dane)
-        : bon_mail_szablon('Formularz na stronie', bon_mail_tekst_na_html($tekst), [], true);
     $wyniki = [];
-    foreach (array_values(array_filter((array)($ks['mail_do'] ?? []), 'is_string')) as $do) {
+    foreach (array_values(array_filter($adresy, 'is_string')) as $do) {
         if ($mailjet && !bon_zapas_wymuszony($kbM)) {
             $o = bon_mailjet_wyslij($kbM, $do, $temat, $tekst, $html, []);
             $w = ['droga' => 'mailjet', 'http' => (int)($o['http'] ?? 0), 'id' => array_values((array)($o['id'] ?? [])), 'proby' => (int)($o['proby'] ?? 0),
@@ -255,7 +264,7 @@ function formularze_wyslij(array $kb, array $ks, string $temat, string $tekst, s
         if ($w['blad'] !== null && bon_zapas_wlaczony($kbS)) {
             $w = ['mj_blad' => $w['blad'], 'mj_http' => $w['http']] + formularze_smtp($kbS, $do, $temat, $tekst, $html);
         }
-        if ($w['blad'] !== null && empty($w['mozliwe_wyslane'])) {
+        if ($w['blad'] !== null && empty($w['mozliwe_wyslane']) && $mailHostingu) {
             // przegląd #436 pkt 2: ostatni ratunek – mail() hostingu (zwykły tekst), działał przed zmianą
             $w = ['wczesniej' => (string)$w['blad']] + formularze_mail_hostingu($kb, $ks, $do, $temat, $tekst, $odp);
         }
@@ -295,6 +304,149 @@ function formularze_limit(string $katalog, string $ip, string $sol, int $naIp = 
         flock($f, LOCK_UN);
         fclose($f);
     }
+}
+
+// --- #579 (Bartek 7.12): potwierdzenie dla zgłaszającej i wypisanie się z informacji o kolejnych terminach ---
+// Formularz jest publiczny, więc potwierdzenie może trafić na obcy adres (ktoś wpisze cudzy e-mail). Dlatego:
+//  - treść stała; z formularza tylko imię (gdy wygląda jak imię – inaczej bez imienia) i termin ze słownika, nigdy wolny tekst ani link;
+//  - temat bez imienia; najwyżej 1 potwierdzenie na adres na dobę, ten sam limit IP co powiadomienie i dzienny limit Mailjeta;
+//  - link wypisu bez adresu e-mail w URL: id zgłoszenia + HMAC(id|e-mail) z solą formularzy (bez nowego sekretu w konfigu).
+
+const FORMULARZE_STRONA = 'https://www.ewa-gabinet.pl';
+
+/** Imię do powitania: pierwsze słowo, same litery (z ' i -), 2–30 znaków; inaczej null (powitanie bez imienia). */
+function formularze_imie_powitania(string $imie): ?string {
+    $pierwsze = (string)(preg_split('/\s+/u', trim($imie))[0] ?? '');
+    return preg_match("/^\\p{L}[\\p{L}'\\-]{1,29}$/u", $pierwsze) ? $pierwsze : null;
+}
+
+/** Token wypisu: HMAC z id zgłoszenia i adresu (małe litery), 32 znaki hex. */
+function formularze_wypis_token(string $id, string $email, string $sol): string {
+    return substr(hash_hmac('sha256', $id . '|' . mb_strtolower(trim($email), 'UTF-8'), 'formularze-wypis|' . $sol), 0, 32);
+}
+
+function formularze_wypis_link(string $id, string $email, string $sol): string {
+    return FORMULARZE_STRONA . '/api/wypisz-staz.php?id=' . rawurlencode($id) . '&t=' . formularze_wypis_token($id, $email, $sol);
+}
+
+/**
+ * Treść potwierdzenia (#579): ['temat', 'tekst', 'html', 'odpowiedz' => adres gabinetu na Reply-To].
+ * $link = link wypisu (zgłoszenie w bazie + zgoda na kolejne terminy); bez bazy przy zgodzie – „odpowiedz na tę wiadomość”.
+ * Obietnica, telefon szkoleń i adres gabinetu ze słownika z buildu (staz.json ← staz.ts, kontakt.yaml).
+ */
+function formularze_staz_potwierdzenie(array $d, ?string $link, ?array $slownik = null): array {
+    $sl = $slownik ?? formularze_staz_slownik_pelny();
+    $e = static fn(string $s) => htmlspecialchars($s, ENT_QUOTES, 'UTF-8');
+    $imie = formularze_imie_powitania((string)($d['imie'] ?? ''));
+    $termin = trim((string)($d['termin'] ?? ''));
+    $rezerwa = str_ends_with($termin, '-rezerwa');
+    $wartosc = $rezerwa ? substr($termin, 0, -8) : $termin;
+    $nazwa = (string)($sl['terminy'][$wartosc] ?? '');
+    $terminTekst = match (true) {
+        $termin === 'kolejny' || $nazwa === '' => 'Termin: kolejny – odezwiemy się, gdy ustalimy datę następnego stażu.',
+        $rezerwa => "Termin: {$nazwa} – lista rezerwowa (na ten termin jest już komplet).",
+        default => "Termin: {$nazwa}",
+    };
+    $obietnica = trim((string)($sl['obietnica'] ?? '')) ?: 'Oddzwonimy w ciągu dwóch dni roboczych. Zgłoszenie do niczego nie zobowiązuje.';
+    $telefon = trim((string)($sl['telefon'] ?? ''));
+    $pytanie = $telefon !== '' ? "Masz pytanie wcześniej? Zadzwoń: {$telefon} albo odpowiedz na tę wiadomość." : 'Masz pytanie wcześniej? Odpowiedz na tę wiadomość.';
+    $zgoda = !empty($d['zgoda_terminy']);
+    $nieTy = 'Jeśli to zgłoszenie nie pochodzi od Ciebie, zignoruj tę wiadomość albo odpowiedz na nią – usuniemy dane.';
+
+    // akapity: [tekst do wersji tekstowej, HTML]
+    $akapity = [
+        ['Dzień dobry' . ($imie !== null ? ", {$imie}" : '') . ',', null],
+        ['Twoje zgłoszenie na staż podologiczny w ' . BON_MARKA['miejsc'] . ' w Pabianicach dotarło do nas.', null],
+        [$terminTekst, null],
+        [$obietnica . ' Porozmawiamy o Twoim doświadczeniu, terminie i dofinansowaniu.', null],
+        [$pytanie, null],
+    ];
+    if ($zgoda && $link !== null) {
+        $wstep = 'W zgłoszeniu jest też zgoda na wiadomości o kolejnych terminach stażu i nowych szkoleniach. Jeśli nie chcesz ich dostawać, ';
+        $akapity[] = [$wstep . "wypisz się tutaj:\n{$link}",
+            $e($wstep) . '<a href="' . $e($link) . '" style="color:#17504B;text-decoration:underline">wypisz się tutaj</a>.'];
+    } elseif ($zgoda) {
+        $akapity[] = ['W zgłoszeniu jest też zgoda na wiadomości o kolejnych terminach stażu i nowych szkoleniach. Jeśli nie chcesz ich dostawać, odpowiedz na tę wiadomość.', null];
+    }
+    $html = '';
+    foreach ($akapity as [$t, $h]) $html .= '<p style="' . BON_MAIL_AKAPIT . '">' . ($h ?? $e($t)) . '</p>';
+    $html .= '<p style="margin:0 0 14px;font-size:14px;line-height:1.5;color:#3E6863">' . $e($nieTy) . '</p>';
+    $tekst = implode("\n\n", array_column($akapity, 0)) . "\n\n" . $nieTy . "\n\nPozdrawiamy serdecznie\n" . BON_MARKA['mian'] . "\nwww.ewa-gabinet.pl\n";
+    $temat = 'Twoje zgłoszenie na staż podologiczny';
+    $odp = (string)($sl['email'] ?? '');
+    return ['temat' => $temat, 'tekst' => $tekst, 'html' => bon_mail_szablon('Dziękujemy za zgłoszenie', $html), 'odpowiedz' => filter_var($odp, FILTER_VALIDATE_EMAIL) ? $odp : ''];
+}
+
+/** Cały staz.json (opcje, terminy + #579: obietnica, telefon, email). */
+function formularze_staz_slownik_pelny(?string $plik = null): array {
+    $plik ??= __DIR__ . '/staz.json';
+    $j = is_file($plik) ? json_decode((string)file_get_contents($plik), true) : null;
+    return is_array($j) ? $j : [];
+}
+
+/**
+ * Najwyżej 1 potwierdzenie na adres i $maxDzien łącznie na dobę (czas polski) – rezerwuje; false = już było albo sufit. Adres jako HMAC z solą (bez jawnych adresów
+ * w pliku). Bez pliku licznika – false (bezpieczniej nie wysłać potwierdzenia niż otworzyć bramkę do wysyłania na obce adresy).
+ */
+function formularze_potwierdzenie_ok(string $katalog, string $email, string $sol, ?int $teraz = null, int $maxDzien = 30): bool {
+    $dzien = (new DateTimeImmutable('@' . ($teraz ?? time())))->setTimezone(new DateTimeZone('Europe/Warsaw'))->format('Y-m-d');
+    $f = @fopen(rtrim($katalog, '/\\') . '/formularze-potwierdzenia.json', 'c+');
+    if (!$f) return false;
+    try {
+        flock($f, LOCK_EX);
+        $d = json_decode((string)stream_get_contents($f), true);
+        $klucze = is_array($d) && ($d['dzien'] ?? '') === $dzien ? array_values((array)($d['klucze'] ?? [])) : [];
+        $klucz = substr(hash_hmac('sha256', mb_strtolower(trim($email), 'UTF-8'), 'formularze-potwierdzenie|' . $sol), 0, 16);
+        // przegląd PR #580: limit na adres omijają warianty adresu (a+1@…), więc także sufit potwierdzeń na dobę
+        $ok = !in_array($klucz, $klucze, true) && count($klucze) < $maxDzien;
+        if ($ok) $klucze[] = $klucz;
+        ftruncate($f, 0);
+        rewind($f);
+        fwrite($f, json_encode(['dzien' => $dzien, 'klucze' => $klucze]));
+        return $ok;
+    } finally {
+        flock($f, LOCK_UN);
+        fclose($f);
+    }
+}
+
+/**
+ * Wypis (#579): token z linku sprawdzony z adresem zapisanym przy zgłoszeniu $id → zgoda_terminy = 0 we WSZYSTKICH zgłoszeniach
+ * z tym adresem (+ data wycofania, gdy kolumna już jest – plan/staz-zgloszenia-579.sql). Ponowne kliknięcie = ok, 0 zmian.
+ * → ['ok' => bool, 'zmieniono' => int, 'blad' => null | 'zły link' | 'brak kolumny daty'].
+ */
+function formularze_wypisz(PDO $pdo, string $id, string $token, string $sol, ?string $kiedy = null): array {
+    if (!preg_match('/^\d{1,18}$/', $id) || !preg_match('/^[0-9a-f]{32}$/', $token)) return ['ok' => false, 'zmieniono' => 0, 'blad' => 'zły link'];
+    $st = $pdo->prepare('SELECT email FROM zgloszenia_staz WHERE id = :id');
+    $st->execute([':id' => $id]);
+    $email = $st->fetchColumn();
+    if (!is_string($email) || !hash_equals(formularze_wypis_token($id, $email, $sol), $token)) return ['ok' => false, 'zmieniono' => 0, 'blad' => 'zły link'];
+    $kiedy ??= (new DateTimeImmutable('now', new DateTimeZone('Europe/Warsaw')))->format('Y-m-d H:i:s');
+    $gdzie = ' WHERE LOWER(email) = LOWER(:e) AND zgoda_terminy = 1';
+    $uwaga = null;
+    try {
+        $up = $pdo->prepare('UPDATE zgloszenia_staz SET zgoda_terminy = 0, zgoda_terminy_wycofana_at = :k' . $gdzie);
+        $up->execute([':k' => $kiedy, ':e' => $email]);
+    } catch (PDOException $e) {
+        // baza sprzed migracji #579 (MySQL „Unknown column”, SQLite „no such column”) – wypis i tak działa, bez daty
+        if (!preg_match('/unknown column|no such column/i', $e->getMessage())) throw $e;
+        $up = $pdo->prepare('UPDATE zgloszenia_staz SET zgoda_terminy = 0' . $gdzie);
+        $up->execute([':e' => $email]);
+        $uwaga = 'brak kolumny daty';
+    }
+    return ['ok' => true, 'zmieniono' => $up->rowCount(), 'blad' => $uwaga];
+}
+
+/** Prosta strona HTML formularzy (błąd, wypis) – kolory jak w src/styles/tokens.css; $trescHtml gotowy (escapowany przez wołającego). */
+function formularze_strona(string $tytul, string $trescHtml): string {
+    $t = htmlspecialchars($tytul, ENT_QUOTES, 'UTF-8');
+    return '<!doctype html><html lang="pl"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">'
+        . '<meta name="robots" content="noindex"><title>' . $t . ' – Gabinet Podologiczny EWA</title><style>'
+        . 'body{margin:0;background:#EAF2EE;color:#17504B;font:18px/1.6 Lato,system-ui,sans-serif}'
+        . 'main{max-width:640px;margin:48px auto;padding:32px 24px;background:#fff;border-radius:24px}'
+        . 'h1{font-weight:300;font-size:30px;line-height:1.2;margin:0 0 16px}'
+        . '.przycisk{display:inline-flex;align-items:center;min-height:52px;padding:0 28px;border:0;border-radius:999px;background:#236E66;color:#fff;font:700 18px Lato,system-ui,sans-serif;text-decoration:none;cursor:pointer}'
+        . 'a{color:inherit}</style></head><body><main><h1>' . $t . '</h1>' . $trescHtml . '</main></body></html>';
 }
 
 /** Dziennik zdarzeń bonów (log.php): wynik wysyłki bez danych osobowych i bez adresów odbiorców. */
