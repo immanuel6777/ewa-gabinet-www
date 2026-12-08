@@ -139,3 +139,4 @@ Nie. Codziennie widzimy stopy w różnym stanie i niczego nie oceniamy. Właśni
 - [Cennik](https://www.ewa-gabinet.pl/cennik): pełny cennik
 - [O nas](https://www.ewa-gabinet.pl/o-nas): zespół gabinetu
 - [Kontakt](https://www.ewa-gabinet.pl/kontakt): telefony działów, godziny, mapa
+- [Blog](https://www.ewa-gabinet.pl/blog)
