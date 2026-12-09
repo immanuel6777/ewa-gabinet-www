@@ -72,10 +72,13 @@ if (($_SERVER['REQUEST_METHOD'] ?? '') !== 'POST') {
 if (trim((string)($_POST['strona_www'] ?? '')) !== '') sukces();
 
 // --- pola (nazwy jak w FormularzStaz.astro i src/data/staz.ts → opcje) ---
-function pole(string $nazwa, int $max): string {
-    $v = trim((string)($_POST[$nazwa] ?? ''));
-    $v = preg_replace('/[\x00-\x08\x0B\x0C\x0E-\x1F\x7F]/u', '', $v) ?? '';
-    return mb_substr($v, 0, $max, 'UTF-8');
+// SEC F7 (#419): najpierw znaki sterujące, potem trim („\x01\t=1+1” nie zostawi tabulatora na początku); pola jednowierszowe bez \t\r\n
+function pole(string $nazwa, int $max, bool $jednaLinia = false): string {
+    $v = (string)($_POST[$nazwa] ?? '');
+    // przegląd #597 (8.12): w polu jednowierszowym tab i enter to odstęp między słowami („Anna<tab>Kowalska” → „Anna Kowalska”), nie do usunięcia
+    if ($jednaLinia) $v = preg_replace('/[\t\r\n]+/u', ' ', $v) ?? '';
+    $v = preg_replace($jednaLinia ? '/[\x00-\x1F\x7F]/u' : '/[\x00-\x08\x0B\x0C\x0E-\x1F\x7F]/u', '', $v) ?? '';
+    return mb_substr(trim($v), 0, $max, 'UTF-8');
 }
 function wybor(string $nazwa, array $dozwolone): string {
     $v = (string)($_POST[$nazwa] ?? '');
@@ -83,10 +86,10 @@ function wybor(string $nazwa, array $dozwolone): string {
 }
 
 $d = [
-    'imie' => pole('imie', 80),
-    'telefon' => pole('telefon', 30),
-    'email' => pole('email', 120),
-    'miejscowosc' => pole('miejscowosc', 80),
+    'imie' => pole('imie', 80, true),
+    'telefon' => pole('telefon', 30, true),
+    'email' => pole('email', 120, true),
+    'miejscowosc' => pole('miejscowosc', 80, true),
     'kurs' => wybor('kurs', ['tak', 'w-trakcie', 'nie']),
     'kurs_opis' => pole('kurs_opis', 300),
     'zajecie' => wybor('zajecie', ['kosmetyczka', 'gabinet-podologiczny', 'pedicure', 'zmiana-zawodu', 'inne']),
@@ -194,13 +197,14 @@ if (!$zapisanoWBazie) {
     $nowy = !is_file($csv);
     $f = @fopen($csv, 'ab');
     if ($f) {
-        // ochrona przed formułami w Excelu: wartość zaczynająca się od = + - @ dostaje apostrof
+        // ochrona przed formułami w Excelu (SEC F7, #419): wartość zaczynająca się od = + - @ tab CR | % dostaje apostrof;
+        // fputcsv BEZ znaku ucieczki („\” przed cudzysłowem rozbijało komórkę w Excelu, który „\” nie zna)
         $bezpieczne = array_map(static function ($v) {
             $v = is_bool($v) ? ($v ? 'tak' : 'nie') : (string)$v;
-            return preg_match('/^[=+\-@]/', $v) ? "'" . $v : $v;
+            return preg_match('/^[=+\-@\t\r|%]/', $v) ? "'" . $v : $v;
         }, $d);
-        if ($nowy) fputcsv($f, array_merge(['data'], array_keys($d)), ';');
-        fputcsv($f, array_merge([date('c')], array_values($bezpieczne)), ';');
+        if ($nowy) fputcsv($f, array_merge(['data'], array_keys($d)), ';', '"', '');
+        fputcsv($f, array_merge([date('c')], array_values($bezpieczne)), ';', '"', '');
         $zapisanoWCsv = fclose($f);
     }
 }

@@ -54,10 +54,27 @@ function bon_testy_rezygnacja(array $k, PDO $pdo): array {
         $h === 200 && $o === ['ok' => true, 'kwota' => '8.00', 'krok' => 'sprawdz'] && $ctxS === null && $stan($bS['code']) === ['valid', null], json_encode([$o, $stan($bS['code'])]));
     [$h, $o] = bon_rezygnacja_ze_strony($k, $pdo, $bS['code'], 'zly@example.com', $ip, null, 'sprawdz');
     $t('krok sprawdz: zły adres → 400 powod email', $h === 400 && ($o['powod'] ?? '') === 'email');
+    // REVIEW 6 (#419): Gmail bez kropek i wielkimi literami – ten sam adres (jak w panelu); w innej domenie kropki się liczą
+    $gm = 'anna.rez.' . random_int(1000, 9999);
+    $bG = $nowy(200, "$gm@gmail.com");
+    [$hG, $oG] = bon_rezygnacja_ze_strony($k, $pdo, $bG['code'], ' ' . strtoupper(str_replace('.', '', $gm)) . '@Gmail.com ', $ip, null, 'sprawdz');
+    $bE = $nowy(200, "$gm@example.com");
+    [$hE, $oE] = bon_rezygnacja_ze_strony($k, $pdo, $bE['code'], str_replace('.', '', $gm) . '@example.com', $ip, null, 'sprawdz');
+    $t('REVIEW 6: rezygnacja – Gmail bez kropek i wielkimi literami → 200; inna domena bez kropek → 400 email',
+        $hG === 200 && $hE === 400 && ($oE['powod'] ?? '') === 'email', json_encode([$oG, $oE]));
+    $t('REVIEW 6: bon_email_rowny – googlemail bez kropek tak, gmail ≠ googlemail, kropka w domenie innej niż Gmail się liczy, pusty nigdy',
+        bon_email_rowny('a.b.c@googlemail.com', 'ABC@googlemail.com') && !bon_email_rowny('abc@gmail.com', 'abc@googlemail.com')
+        && !bon_email_rowny('abc@wp.pl', 'a.bc@wp.pl') && !bon_email_rowny('', ' ') && bon_email_rowny(' Jan@WP.pl', 'jan@wp.pl'));
     $bL = $nowy(200, 'rezl-' . random_int(1000, 9999) . '@example.com');
     foreach (['sprawdz', 'zglos', 'sprawdz', 'zglos', 'sprawdz'] as $i => $kr) bon_rezygnacja_ze_strony($k, $pdo, $bL['code'], "zly$i@example.com", '203.0.113.' . (100 + $i), null, $kr);
     [$h, $o] = bon_rezygnacja_ze_strony($k, $pdo, $bL['code'], (string)$bL['buyer_email'], '203.0.113.200', null, 'sprawdz');
     $t('limit wspólny dla obu kroków: 5 złych prób w dowolnej kombinacji → 429 limit', $h === 429 && ($o['powod'] ?? '') === 'limit');
+    // R2-10 (#419): limit rezygnacji na IP liczony na sieć IPv6 /64 – 4 adresy jednej sieci przy limicie 3 → czwarte 429
+    $siec = '2001:db8:' . dechex(random_int(1, 65535)) . ':' . dechex(random_int(1, 65535));
+    $kR = array_replace($k, ['verify_limit_na_minute' => 3]);
+    $hR = [];
+    for ($i = 1; $i <= 4; $i++) $hR[] = bon_rezygnacja_ze_strony($kR, $pdo, $bS['code'], (string)$bS['buyer_email'], "$siec::" . dechex($i), null, 'sprawdz')[0];
+    $t('R2-10: rezygnacja – 4 adresy IPv6 z jednej sieci /64 przy limicie 3 → czwarte 429', $hR === [200, 200, 200, 429], json_encode($hR));
     // liczą się tylko pomyłki (prośba frontu): 4 złe adresy, potem dobry przechodzi przez sprawdz i zglos
     $bP = $nowy(200, 'rezp-' . random_int(1000, 9999) . '@example.com');
     for ($i = 0; $i < 4; $i++) bon_rezygnacja_ze_strony($k, $pdo, $bP['code'], "zly$i@example.com", '203.0.113.' . (150 + $i), null, 'sprawdz');

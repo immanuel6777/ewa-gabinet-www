@@ -25,6 +25,7 @@ require_once __DIR__ . '/testy-maile-tresc.php';
 require_once __DIR__ . '/testy-numer-zamowienia.php'; // #219 (Backend 2)
 require_once __DIR__ . '/testy-straznik.php'; // #259
 require_once __DIR__ . '/testy-segment.php'; // szukanie po segmencie numeru (Backend 2, 27.11)
+require_once __DIR__ . '/testy-anonimizacja.php'; // #264 (Backend 2): na końcu listy – anonimizuje stare bony w tabelach testowych
 
 /** Payload jak w dokumentacji Easytools (single_product_bought), z nadpisaniami. */
 function bon_test_payload(array $nadpisz = []): array {
@@ -571,6 +572,19 @@ function bon_testy(array $kBaza, PDO $pdo): array {
     $kody = [];
     for ($i = 0; $i < 4; $i++) $kody[] = bon_obsluz_verify($kLimit, $kodBonu, $ip2, static fn() => $pdo)[0];
     $t('verify limit 3/min: czwarte zapytanie 429', $kody === [200, 200, 200, 429], implode(',', $kody));
+    // R2-10 (#419): IPv6 liczone sieciami /64 – cztery adresy z jednej sieci dzielą limit, adres z innej sieci nie
+    $siec = '2001:db8:' . dechex(random_int(1, 65535)) . ':' . dechex(random_int(1, 65535));
+    $kody6 = [];
+    for ($i = 1; $i <= 4; $i++) $kody6[] = bon_obsluz_verify($kLimit, $kodBonu, "$siec::" . dechex($i), static fn() => $pdo)[0];
+    $kodInna = bon_obsluz_verify($kLimit, $kodBonu, '2001:db8:' . dechex(random_int(1, 65535)) . ':0:7::1', static fn() => $pdo)[0];
+    $t('R2-10: verify – 4 adresy IPv6 z jednej sieci /64 → czwarte 429; inna sieć 200', $kody6 === [200, 200, 200, 429] && $kodInna === 200, json_encode([$kody6, $kodInna]));
+    // przegląd #597 (8.12): IPv4 zapisany jako IPv6 (::ffff:a.b.c.d) liczy się jak sam IPv4, nie jak jedna wspólna sieć /64
+    $oktet = random_int(1, 250);
+    $kodyM = [];
+    for ($i = 1; $i <= 4; $i++) $kodyM[] = bon_obsluz_verify($kLimit, $kodBonu, "::ffff:198.18.$oktet.$i", static fn() => $pdo)[0];
+    $t('R2-10: ::ffff:a.b.c.d → sam IPv4 (4 różne adresy bez wspólnego limitu); ten sam adres w obu zapisach = ta sama grupa',
+        $kodyM === [200, 200, 200, 200] && bon_ip_grupa('::ffff:192.0.2.7') === '192.0.2.7' && bon_ip_grupa('::ffff:c000:207') === '192.0.2.7'
+        && bon_ip_grupa('2001:db8:1:2::5') === '20010db800010002::/64', json_encode($kodyM));
 
     // --- baza ---
     $tab = bon_tabela($k, 'vouchers');
@@ -675,5 +689,5 @@ function bon_testy(array $kBaza, PDO $pdo): array {
     foreach (glob($katW . '/*') ?: [] as $f) is_dir($f) ? @rmdir($f) : @unlink($f);
     @rmdir($katW);
 
-    return array_merge($wyniki, bon_testy_panel($k, $pdo), bon_testy_sync($k, $pdo), bon_testy_krok1($k, $pdo), bon_testy_krok4($k, $pdo), bon_testy_obsluga($k, $pdo), bon_testy_rezygnacja($k, $pdo), bon_testy_p10($k, $pdo), bon_testy_zwroty($k, $pdo), bon_testy_konta($k, $pdo), bon_testy_raport($k, $pdo), bon_testy_zwrot_szukaj($k, $pdo), bon_testy_dostep($k, $pdo), bon_testy_bledy($k, $pdo), bon_testy_maile_tresc($k, $pdo), bon_testy_numer_zamowienia($k, $pdo), bon_testy_straznik($k, $pdo), bon_testy_segment($k, $pdo));
+    return array_merge($wyniki, bon_testy_panel($k, $pdo), bon_testy_sync($k, $pdo), bon_testy_krok1($k, $pdo), bon_testy_krok4($k, $pdo), bon_testy_obsluga($k, $pdo), bon_testy_rezygnacja($k, $pdo), bon_testy_p10($k, $pdo), bon_testy_zwroty($k, $pdo), bon_testy_konta($k, $pdo), bon_testy_raport($k, $pdo), bon_testy_zwrot_szukaj($k, $pdo), bon_testy_dostep($k, $pdo), bon_testy_bledy($k, $pdo), bon_testy_maile_tresc($k, $pdo), bon_testy_numer_zamowienia($k, $pdo), bon_testy_straznik($k, $pdo), bon_testy_segment($k, $pdo), bon_testy_anonimizacja($k, $pdo));
 }

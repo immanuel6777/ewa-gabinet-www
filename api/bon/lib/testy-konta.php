@@ -51,6 +51,12 @@ function bon_testy_konta(array $k, PDO $pdo): array {
     // admin dodaje konto: hasło tymczasowe raz, wymuszona zmiana; do zmiany sesja nic nie może poza zmianą hasła
     $cAdmin = $loguj($kBaza, 'bartek', 'haslo-bartka-test')[2];
     $sAdmin = bon_panel_sesja($kBaza, $pdo, $cAdmin['wartosc']);
+    // R2-11 (#419): przy konta_z_bazy = true „przenies” odmawia (409) i niczego nie dopisuje do bazy
+    $kontPrzed = (int)$pdo->query("SELECT COUNT(*) FROM $tabK")->fetchColumn();
+    [$kodP, $odpP] = bon_panel_konta(array_replace($kBaza, ['panel_konta' => $k['panel_konta'] + ['nowa-z-konfigu' => ['haslo' => $k['panel_konta']['ewa']['haslo'], 'imie' => 'Nowa']]]),
+        $pdo, $sAdmin, ['akcja' => 'przenies'], $cAdmin['wartosc']);
+    $t('R2-11: przeniesienie z konfigu przy konta_z_bazy = true → 409, konto z konfigu nie trafia do bazy',
+        $kodP === 409 && (int)$pdo->query("SELECT COUNT(*) FROM $tabK")->fetchColumn() === $kontPrzed, json_encode($odpP, JSON_UNESCAPED_UNICODE));
     [$kod, $odp] = bon_panel_konta($kBaza, $pdo, $sAdmin, ['akcja' => 'dodaj', 'login' => 'beata', 'imie' => 'Beata', 'rola' => 'realizacja'], $cAdmin['wartosc']);
     $tymcz = (string)($odp['haslo_tymczasowe'] ?? '');
     $t('dodanie konta: hasło tymczasowe 12 znaków w odpowiedzi, w bazie tylko hash', $kod === 200 && strlen($tymcz) === 12
@@ -96,9 +102,26 @@ function bon_testy_konta(array $k, PDO $pdo): array {
     [$kod, $odp] = $loguj($kBaza, 'beata', 'nowe-haslo-beaty', false, $ip2);
     $t('wyłączone konto: sesja nieważna, logowanie 401 „Zły login albo hasło.”', bon_panel_sesja($kBaza, $pdo, $cB3['wartosc']) === null && $kod === 401
         && ($odp['blad'] ?? '') === 'Zły login albo hasło.', json_encode($odp));
-    bon_panel_konta($kBaza, $pdo, $sAdmin, ['akcja' => 'wlacz', 'login' => 'beata'], $cAdmin['wartosc']);
-    [$kod] = $loguj($kBaza, 'beata', 'nowe-haslo-beaty');
-    $t('włączenie konta: logowanie znów działa', $kod === 200);
+    // R2-6 (#419, decyzja Maszynisty 8.12): „Włącz” wyłączonego konta = nowe hasło tymczasowe; stare (mogło wyciec) już nie działa
+    $hashPrzed = (string)$pdo->query("SELECT haslo_hash FROM $tabK WHERE login = 'beata'")->fetchColumn();
+    [$kodW, $odpW] = bon_panel_konta($kBaza, $pdo, $sAdmin, ['akcja' => 'wlacz', 'login' => 'beata'], $cAdmin['wartosc']);
+    $tymczW = (string)($odpW['haslo_tymczasowe'] ?? '');
+    [$kodStare] = $loguj($kBaza, 'beata', 'nowe-haslo-beaty', false, $ip2);
+    $t('R2-6: włączenie wyłączonego konta → hasło tymczasowe w odpowiedzi, stare hasło 401', $kodW === 200 && strlen($tymczW) >= 10
+        && $kodStare === 401, json_encode([$kodW, array_keys($odpW), $kodStare]));
+    [$kod, $odp, $cBW] = $loguj($kBaza, 'beata', $tymczW);
+    $sBW = $cBW ? bon_panel_sesja($kBaza, $pdo, $cBW['wartosc']) : null;
+    $t('R2-6: logowanie hasłem tymczasowym po włączeniu → zmiana_hasla = true (sesja tylko do zmiany hasła)',
+        $kod === 200 && ($odp['zmiana_hasla'] ?? null) === true && $sBW !== null && $sBW['zmiana_hasla'] === true, json_encode($odp));
+    [$kod] = bon_panel_konta($kBaza, $pdo, $sBW ?? [], ['akcja' => 'zmien-haslo', 'stare' => $tymczW, 'nowe' => 'nowe-haslo-beaty'], $cBW['wartosc'] ?? '');
+    $t('włączenie konta: po ustawieniu nowego hasła logowanie znów działa', $kod === 200 && $loguj($kBaza, 'beata', 'nowe-haslo-beaty')[0] === 200);
+    // „Włącz” na koncie aktywnym: bez zmiany hasła, bez wymuszenia, bez hasła w odpowiedzi
+    $hashAkt = (string)$pdo->query("SELECT haslo_hash FROM $tabK WHERE login = 'beata'")->fetchColumn();
+    [$kodA, $odpA] = bon_panel_konta($kBaza, $pdo, $sAdmin, ['akcja' => 'wlacz', 'login' => 'beata'], $cAdmin['wartosc']);
+    $t('R2-6: „Włącz” na koncie aktywnym nie zmienia hasła ani nie wymusza zmiany', $kodA === 200 && !isset($odpA['haslo_tymczasowe'])
+        && (string)$pdo->query("SELECT haslo_hash FROM $tabK WHERE login = 'beata'")->fetchColumn() === $hashAkt && $hashAkt !== $hashPrzed
+        && (int)$pdo->query("SELECT zmiana_wymuszona FROM $tabK WHERE login = 'beata'")->fetchColumn() === 0
+        && $loguj($kBaza, 'beata', 'nowe-haslo-beaty')[0] === 200, json_encode($odpA));
 
     // rola, ostatni admin, admin sam sobie
     [$kod] = bon_panel_konta($kBaza, $pdo, $sAdmin, ['akcja' => 'rola', 'login' => 'beata', 'rola' => 'realizacja', 'rezygnacje' => true], $cAdmin['wartosc']);
@@ -152,6 +175,17 @@ function bon_testy_konta(array $k, PDO $pdo): array {
     $tNieznany = $mediana($proby['ktos-nieznany']);
     $t('czas odpowiedzi: nieznany login liczy bcrypt jak znany (mediana z 5, w granicach 0,4–2,5×)', $tNieznany >= $tZnany * 0.4 && $tNieznany <= $tZnany * 2.5,
         sprintf('%.1f ms / %.1f ms', $tZnany, $tNieznany));
+
+    // R2-1 (#419): po wycofaniu przełącznika (true → false) konto wyłączone w bazie nie loguje się starym hasłem z konfigu,
+    // a jego sesja z konfigu przestaje działać; konto aktywne w bazie loguje się z konfigu jak dotąd
+    $ipW = static fn() => '203.0.113.' . random_int(10, 250);
+    $cEK = $loguj($kKonf, 'ewa', 'haslo-ewy-test', false, $ipW())[2];
+    $pdo->exec("UPDATE $tabK SET aktywne = 0 WHERE login = 'ewa'");
+    [$kodW, $odpW] = $loguj($kKonf, 'ewa', 'haslo-ewy-test', false, $ipW());
+    [$kodBK] = $loguj($kKonf, 'bartek', 'haslo-bartka-test', false, $ipW());
+    $t('R2-1: konta_z_bazy = false – konto wyłączone w bazie: logowanie hasłem z konfigu 401, sesja nieważna; aktywne konto 200',
+        $kodW === 401 && is_array($cEK) && bon_panel_sesja($kKonf, $pdo, (string)$cEK['wartosc']) === null && $kodBK === 200, json_encode([$kodW, $odpW, $kodBK]));
+    $pdo->exec("UPDATE $tabK SET aktywne = 1 WHERE login = 'ewa'");
 
     // imię z bazy w historii bonów
     bon_panel_sesja($kBaza, $pdo, $cAdmin['wartosc']);

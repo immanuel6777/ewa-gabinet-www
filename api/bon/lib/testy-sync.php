@@ -571,6 +571,11 @@ function bon_testy_sync(array $k, PDO $pdo): array {
     $t('limit pytań o stan bonu z ustawień: 30 na minutę z jednego IP (Bartek 26.11)', (int)(bon_ustawienia_repo()['adres_limit_na_minute'] ?? 0) === 30);
     for ($i = 0; $i < 12; $i++) if (bon_stan_zamowienia(array_replace($k, ['adres_limit_na_minute' => 10]), $pdo, $a['id'], $ip2) !== null) $ok++;
     $t('strona podziękowania: limit 10 zapytań na minutę z jednego IP, osobny od verify', $ok === 10 && bon_limit_ok($pdo, $k, $ip2), (string)$ok);
+    // R2-10 (#419): IPv6 – 12 zapytań z różnych adresów jednej sieci /64 → przechodzi 10
+    $siec = '2001:db8:' . dechex(random_int(1, 65535)) . ':' . dechex(random_int(1, 65535));
+    $ok6 = 0;
+    for ($i = 1; $i <= 12; $i++) if (bon_stan_zamowienia(array_replace($k, ['adres_limit_na_minute' => 10]), $pdo, $a['id'], "$siec::" . dechex($i)) !== null) $ok6++;
+    $t('R2-10: strona podziękowania – limit liczony na sieć IPv6 /64 (12 adresów jednej sieci → 10)', $ok6 === 10, (string)$ok6);
     $t('maska adresu: jedna litera przed @, brak @', bon_adres_maska('k@wp.pl') === 'k…@wp.pl' && bon_adres_maska('zle') === '…');
     $zdarzenia = implode('', array_map('file_get_contents', glob($k['_katalog'] . '/bony-zdarzenia/*.log') ?: []));
     $t('strona podziękowania: adres kupującego nie trafia do dziennika zdarzeń', !str_contains($zdarzenia, 'sync@example.com'));

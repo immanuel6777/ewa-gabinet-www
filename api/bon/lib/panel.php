@@ -601,7 +601,8 @@ function bon_panel_wyslij_ponownie(array $k, PDO $pdo, array $sesja, array $dane
         if ($pdo->inTransaction()) $pdo->rollBack();
         throw $e;
     }
-    return [200, ['ok' => true, 'adres' => $nowy, 'zmiana_adresu' => $zmiana, 'bonow' => $ile], $zam];
+    // R2-4 (#419, SEC F4, REVIEW 8): Kasa (bez uprawnienia) wysyła na adres z zakupu, ale go nie widzi – w odpowiedzi null
+    return [200, ['ok' => true, 'adres' => $uprawniony ? $nowy : null, 'zmiana_adresu' => $zmiana, 'bonow' => $ile], $zam];
 }
 
 /** Bon do pobrania PDF w panelu: [kod HTTP, ?wiersz bonu albo odpowiedź błędu]. Wpis „pdf” w historii (kto, kiedy). */

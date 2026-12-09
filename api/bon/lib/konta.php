@@ -29,7 +29,7 @@ function bon_panel_konto(array $k, PDO $pdo, string $login): ?array {
         $c = $k['panel_konta'][$login] ?? null;
         if (!is_array($c) || empty($c['haslo'])) return null;
         return ['haslo' => (string)$c['haslo'], 'imie' => (string)($c['imie'] ?? $login), 'rola' => ($c['rola'] ?? '') === 'admin' ? 'admin' : 'realizacja',
-            'rezygnacje' => ($c['rezygnacje'] ?? false) === true, 'aktywne' => true, 'wersja' => null, 'zmiana_hasla' => false];
+            'rezygnacje' => ($c['rezygnacje'] ?? false) === true, 'aktywne' => !bon_konta_wylaczone_w_bazie($k, $pdo, $login), 'wersja' => null, 'zmiana_hasla' => false];
     }
     $st = $pdo->prepare('SELECT * FROM ' . bon_tabela($k, 'voucher_accounts') . ' WHERE login = ?');
     $st->execute([$login]);
@@ -38,6 +38,21 @@ function bon_panel_konto(array $k, PDO $pdo, string $login): ?array {
     return ['haslo' => (string)$r['haslo_hash'], 'imie' => (string)$r['imie'], 'rola' => $r['rola'] === 'admin' ? 'admin' : 'realizacja',
         'rezygnacje' => (int)$r['rezygnacje'] === 1, 'aktywne' => (int)$r['aktywne'] === 1, 'wersja' => (int)$r['wersja_hasla'],
         'zmiana_hasla' => (int)$r['zmiana_wymuszona'] === 1];
+}
+
+/**
+ * R2-1 (#419): po wycofaniu `konta_z_bazy` (true → false) konto wyłączone w panelu nie wraca ze starym hasłem z konfigu.
+ * Przy false: wiersz w voucher_accounts z aktywne = 0 → konto nieaktywne. Brak tabeli (przed migracją) albo brak wiersza = jak dotąd.
+ */
+function bon_konta_wylaczone_w_bazie(array $k, PDO $pdo, string $login): bool {
+    try {
+        $st = $pdo->prepare('SELECT aktywne FROM ' . bon_tabela($k, 'voucher_accounts') . ' WHERE login = ?');
+        $st->execute([$login]);
+        $a = $st->fetchColumn();
+    } catch (PDOException) {
+        return false; // tabeli jeszcze nie ma (kod wrzucony przed migracją lib/migracje/konta.sql)
+    }
+    return $a !== false && (int)$a === 0;
 }
 
 /** Imiona wszystkich kont z bazy (historia bonów pokazuje imię zamiast loginu) – raz na żądanie. */
@@ -171,6 +186,8 @@ function bon_panel_konta(array $k, PDO $pdo, array $sesja, array $d, string $tok
     if (!$admin) return $blad(403, 'Kontami zarządza administrator.');
 
     if ($akcja === 'przenies') {
+        // R2-11 (#419): przeniesienie tylko przed przełączeniem – przy true wskrzesiłoby konta skreślone w panelu ze starym hasłem z konfigu
+        if (bon_konta_z_bazy($k)) return $blad(409, 'Konta są już w bazie – przeniesienie z konfigu robi się tylko przed przełączeniem.');
         $w = bon_konta_przenies($k, $pdo, $ja);
         return [200, ['ok' => true, 'przeniesione' => $w['przeniesione'], 'pominiete' => $w['pominiete']]];
     }
@@ -227,13 +244,23 @@ function bon_panel_konta(array $k, PDO $pdo, array $sesja, array $d, string $tok
         try {
             $cel = bon_panel_konto($k, $pdo, $login) ?? $cel; // świeży stan pod blokadą
             if (!$wl && $cel['rola'] === 'admin' && bon_konta_adminow($k, $pdo, $login) === 0) return $blad(409, 'To ostatni admin – panel zostałby bez administratora.');
-            $pdo->prepare("UPDATE $tab SET aktywne = ?, zmieniono_at = ? WHERE login = ?")->execute([$wl ? 1 : 0, $teraz, $login]);
+            // R2-6 (#419, decyzja Maszynisty 8.12 – wariant 2 z REVIEW-2 nr 6): włączenie wyłączonego konta = nowe hasło tymczasowe
+            // (jak „Hasło tymczasowe”). Stare hasło przestaje działać – zwykle dlatego konto wyłączono, że mogło wyciec.
+            // „Włącz” na koncie już aktywnym nie zmienia hasła.
+            $haslo = $wl && !$cel['aktywne'] ? bon_konta_haslo_tymczasowe() : null;
+            if ($haslo !== null) {
+                $pdo->prepare("UPDATE $tab SET aktywne = 1, haslo_hash = ?, zmiana_wymuszona = 1, haslo_zmienione_at = ?, zmieniono_at = ? WHERE login = ?")
+                    ->execute([password_hash($haslo, PASSWORD_DEFAULT), $teraz, $teraz, $login]);
+            } else {
+                $pdo->prepare("UPDATE $tab SET aktywne = ?, zmieniono_at = ? WHERE login = ?")->execute([$wl ? 1 : 0, $teraz, $login]);
+            }
         } finally {
             bon_konta_blokada($k, $pdo, false);
         }
-        if (!$wl) bon_konta_uniewaznij_sesje($k, $pdo, $login);
-        bon_konta_log($k, $pdo, $login, $wl ? 'wlaczenie' : 'wylaczenie', $wl ? 'konto włączone' : 'konto wyłączone, wszystkie urządzenia wylogowane', $ja);
-        return [200, ['ok' => true]];
+        if (!$wl || $haslo !== null) bon_konta_uniewaznij_sesje($k, $pdo, $login);
+        bon_konta_log($k, $pdo, $login, $wl ? 'wlaczenie' : 'wylaczenie',
+            $wl ? ($haslo !== null ? 'konto włączone, nowe hasło tymczasowe' : 'konto już było włączone') : 'konto wyłączone, wszystkie urządzenia wylogowane', $ja);
+        return [200, $haslo !== null ? ['ok' => true, 'login' => $login, 'haslo_tymczasowe' => $haslo] : ['ok' => true]];
     }
     if ($akcja === 'wyloguj-wszedzie') {
         bon_konta_uniewaznij_sesje($k, $pdo, $login, $login === $ja ? $token : null);

@@ -81,7 +81,14 @@ function bon_testy_p10(array $k, PDO $pdo): array {
     $t('karty: kropki ignorowane tylko w Gmailu', ($sInnaDomena['bony'] ?? null) === []);
 
     // wysyłka ponowna przy masce: kasa na ten sam adres – tak
-    [$h] = bon_panel_wyslij_ponownie($k, $pdo, $sKasa, ['kod' => $kod2]);
+    [$h, $o] = bon_panel_wyslij_ponownie($k, $pdo, $sKasa, ['kod' => $kod2]);
     $t('P-10 kasa: wysyłka ponowna na ten sam adres kupującego → 200', $h === 200);
+    // R2-4 (#419, SEC F4, REVIEW 8): Kasa nie dostaje adresu kupującego w odpowiedzi; Biuro (rezygnacje) i admin – tak
+    $sBiuro = ['login' => 'ewa', 'imie' => 'Ewa', 'rola' => 'realizacja', 'rezygnacje' => true, 'csrf' => 'x'];
+    [$hB, $oB] = bon_panel_wyslij_ponownie($k, $pdo, $sBiuro, ['kod' => $kod2]);
+    $adres2 = (string)bon_panel_znajdz($k, $pdo, $kod2)['buyer_email'];
+    $t('R2-4: wysyłka ponowna – Kasa: adres null i e-maila nigdzie w odpowiedzi; Biuro: adres kupującego',
+        array_key_exists('adres', $o) && $o['adres'] === null && !str_contains((string)json_encode($o), '@')
+        && $hB === 200 && ($oB['adres'] ?? '') === $adres2, json_encode([$o, $oB]));
     return $wyniki;
 }

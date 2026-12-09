@@ -1170,15 +1170,34 @@ function bon_limit_oddaj(PDO $pdo, array $k, string $ip, string $cel, int $oknoS
         ->execute([$klucz, $okno]);
 }
 
-/** Z3 (F5): adres do limitów – IPv6 skrócony do sieci /64 (jeden host ma ich zwykle całe mnóstwo), IPv4 bez zmian. */
+/**
+ * Z3 (F5): adres do limitów – IPv6 skrócony do sieci /64 (jeden host ma ich zwykle całe mnóstwo), IPv4 bez zmian.
+ * IPv4 zapisany jako IPv6 (::ffff:a.b.c.d, przegląd #597 8.12) → sam IPv4; inaczej wszystkie takie adresy wpadłyby do jednej sieci /64.
+ */
 function bon_ip_grupa(string $ip): string {
     if (!str_contains($ip, ':')) return $ip;
     $bin = @inet_pton($ip);
     if ($bin === false || strlen($bin) !== 16) return $ip;
+    if (substr($bin, 0, 12) === hex2bin('00000000000000000000ffff')) return (string)inet_ntop(substr($bin, 12));
     return bin2hex(substr($bin, 0, 8)) . '::/64';
 }
 
 // --- stan zamówienia dla /bony/dziekujemy (Bartek 2026-11-24, wpisy 10:00 i 10:30; TA-10) ---
+
+/**
+ * REVIEW 6 (#419): ten sam adres kupującego – bez wielkości liter i spacji na brzegach; w Gmailu (gmail.com, googlemail.com)
+ * bez kropek przed @ (Gmail je pomija). Tak samo jak szukanie w panelu (bon_panel_szukaj, REPLACE kropek tylko dla tych domen).
+ * Pusty adres nigdy nie jest równy.
+ */
+function bon_email_rowny(string $a, string $b): bool {
+    $norm = static function (string $e): string {
+        $e = mb_strtolower(trim($e));
+        if (preg_match('/^(.+)@(gmail|googlemail)\.com$/', $e, $m)) return str_replace('.', '', $m[1]) . '@' . $m[2] . '.com';
+        return $e;
+    };
+    $na = $norm($a);
+    return $na !== '' && $na === $norm($b);
+}
 
 /** „kasia.nowak@gmail.com” → „k…k@gmail.com”; jedna litera przed @ → „k…@gmail.com”. Domena w całości. */
 function bon_adres_maska(string $adres): string {
@@ -1198,7 +1217,7 @@ function bon_adres_maska(string $adres): string {
  */
 function bon_stan_zamowienia(array $k, PDO $pdo, string $zamowienie, string $ip, ?DateTimeImmutable $teraz = null): ?array {
     if (!preg_match('/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/', $zamowienie)) return null;
-    if (!bon_limit_ok($pdo, $k, $ip, 'adres', (int)($k['adres_limit_na_minute'] ?? 30))) return null;
+    if (!bon_limit_ok($pdo, $k, bon_ip_grupa($ip), 'adres', (int)($k['adres_limit_na_minute'] ?? 30))) return null; // R2-10: IPv6 sieciami /64
     $teraz ??= bon_teraz();
     $st = $pdo->prepare('SELECT status, buyer_email, mail_wyslany_at, created_at FROM ' . bon_tabela($k, 'vouchers')
         . ' WHERE easytools_order_id = ? ORDER BY id');
@@ -1219,7 +1238,7 @@ function bon_obsluz_verify(array $k, string $wpisany, string $ip, ?callable $pdo
     $kod = bon_normalizuj_kod($wpisany, (string)$k['kod_prefix']);
     if ($kod === null) return [400, ['ok' => false, 'blad' => 'zły format kodu']];
     $pdo = $pdoFabryka ? $pdoFabryka($k) : bon_pdo($k);
-    if (!bon_limit_ok($pdo, $k, $ip)) return [429, ['ok' => false, 'blad' => 'za dużo zapytań – spróbuj za minutę']];
+    if (!bon_limit_ok($pdo, $k, bon_ip_grupa($ip))) return [429, ['ok' => false, 'blad' => 'za dużo zapytań – spróbuj za minutę']]; // R2-10: IPv6 sieciami /64
     $st = $pdo->prepare('SELECT status, initial_pln, balance_pln, expires_at, created_at FROM ' . bon_tabela($k, 'vouchers') . ' WHERE code = ?');
     $st->execute([$kod]);
     $bon = $st->fetch();

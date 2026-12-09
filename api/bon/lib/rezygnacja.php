@@ -23,7 +23,7 @@ function bon_rezygnacja_ze_strony(array $k, PDO $pdo, string $wpisanyKod, string
     $odmowa = static fn(int $http, string $powod) => [$http, ['ok' => false, 'powod' => $powod], null];
     $kod = bon_normalizuj_kod($wpisanyKod, (string)$k['kod_prefix']);
     if ($kod === null) return $odmowa(400, 'stan');
-    if (!bon_limit_ok($pdo, $k, $ip, 'rezygnacja-ip', (int)($k['verify_limit_na_minute'] ?? 20))) return $odmowa(429, 'limit');
+    if (!bon_limit_ok($pdo, $k, bon_ip_grupa($ip), 'rezygnacja-ip', (int)($k['verify_limit_na_minute'] ?? 20))) return $odmowa(429, 'limit'); // R2-10: IPv6 sieciami /64
     // Z3 (REVIEW-SECURITY F3): próba na bon REZERWOWANA atomowo przed porównaniem adresu (dawniej: odczyt licznika, a zwiększenie
     // dopiero przy złym adresie – równoległe żądania przechodziły razem). Rezerwacja wraca, gdy to nie była pomyłka w adresie, więc
     // nadal liczą się tylko NIEUDANE sprawdzenia (prośba frontu do #74): 5 pomyłek na godzinę na bon.
@@ -54,8 +54,8 @@ function bon_rezygnacja_ze_strony_sprawdzona(array $k, PDO $pdo, string $kod, st
         if ($status === 'used' || ($status === 'valid' && $saldo <= 0)) { $pdo->rollBack(); return $odmowa(409, 'saldo'); }
         if ($status !== 'valid') { $pdo->rollBack(); return $odmowa(409, 'stan'); } // już rezygnacja, wstrzymany, zwrócony
         if (!bon_rezygnacja_w_terminie($bon, $teraz->format('Y-m-d'))) { $pdo->rollBack(); return $odmowa(409, 'termin'); }
-        // adres z zakupu: bez wielkości liter i spacji na brzegach
-        if (mb_strtolower(trim($email)) === '' || mb_strtolower(trim($email)) !== mb_strtolower(trim((string)$bon['buyer_email']))) {
+        // adres z zakupu: bez wielkości liter i spacji na brzegach, w Gmailu bez kropek (REVIEW 6, jak szukanie w panelu)
+        if (!bon_email_rowny($email, (string)$bon['buyer_email'])) {
             $pdo->rollBack();
             return $odmowa(400, 'email'); // pomyłka zostaje policzona (rezerwacja nie wraca)
         }

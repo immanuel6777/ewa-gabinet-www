@@ -225,26 +225,34 @@ function bon_mailjet_proba(array $k, string $do, string $temat, string $tekst, s
     $klucz = (string)($k['mailjet_api_key'] ?? '');
     $sekret = (string)($k['mailjet_api_secret'] ?? '');
     if ($klucz === '' || $sekret === '' || str_starts_with($klucz, 'WKLEJ')) return $zly('brak kluczy Mailjet w konfigu');
-    $ch = curl_init('https://api.mailjet.com/v3.1/send');
+    // #441: adres i czasy podmieniają tylko testy lokalne (tests/php/mail-curl-test.php) – adres wyłącznie 127.0.0.1;
+    // produkcja zawsze api.mailjet.com, połączenie 10 s, całość 60 s
+    $url = 'https://api.mailjet.com/v3.1/send';
+    if (preg_match('#^https?://127\.0\.0\.1:\d+/#', (string)($k['_mailjet_url_test'] ?? ''))) $url = (string)$k['_mailjet_url_test'];
+    $czasy = array_replace(['polaczenie' => 10, 'calosc' => 60], array_map('intval', (array)($k['_mailjet_czasy_s'] ?? [])));
+    $ch = curl_init($url);
     curl_setopt_array($ch, [
         CURLOPT_POST => true,
         CURLOPT_USERPWD => $klucz . ':' . $sekret,
         CURLOPT_HTTPHEADER => ['Content-Type: application/json'],
         CURLOPT_POSTFIELDS => json_encode(['Messages' => [$wiadomosc]], JSON_UNESCAPED_UNICODE),
         CURLOPT_RETURNTRANSFER => true,
-        CURLOPT_CONNECTTIMEOUT => 10,
-        CURLOPT_TIMEOUT => 60,
+        CURLOPT_CONNECTTIMEOUT => max(1, $czasy['polaczenie']),
+        CURLOPT_TIMEOUT => max(1, $czasy['calosc']),
     ]);
     $odp = curl_exec($ch);
     $kod = (int)curl_getinfo($ch, CURLINFO_RESPONSE_CODE);
     $blad = curl_error($ch);
     $nr = curl_errno($ch);
-    $pretransfer = (float)curl_getinfo($ch, CURLINFO_PRETRANSFER_TIME);
+    // #441 (K1 z #408): bajty zapytania faktycznie wysłane – 0 = nic nie wyszło. PRETRANSFER_TIME w libcurl 8.x bywa ≠ 0 także
+    // przy timeoucie łączenia (TLS stoi), więc taki błąd nie dostawał drugiej próby (OVH ma dziś cURL 7.64 – problem uśpiony)
+    $wyslanoBajtow = (int)curl_getinfo($ch, CURLINFO_REQUEST_SIZE);
     curl_close($ch);
     if ($odp === false) {
-        // 6 DNS, 7 TCP, 35 TLS (SSL_ERROR_SYSCALL), 28 timeout przed końcem połączenia – treść nie poszła, ponowienie bezpieczne
+        // 6 DNS, 7 TCP, 35 TLS (SSL_ERROR_SYSCALL), 28 timeout zanim poszedł choć bajt zapytania – treść nie poszła, ponowienie bezpieczne;
+        // timeout po wysłaniu zapytania = bez ponawiania (Mailjet mógł już wysłać mail – bez dubla)
         $przed = in_array($nr, [CURLE_COULDNT_RESOLVE_HOST, CURLE_COULDNT_CONNECT, CURLE_SSL_CONNECT_ERROR], true)
-            || ($nr === CURLE_OPERATION_TIMEDOUT && $pretransfer == 0.0);
+            || ($nr === CURLE_OPERATION_TIMEDOUT && $wyslanoBajtow === 0);
         return $zly('Mailjet: ' . $blad, $przed);
     }
     $j = json_decode((string)$odp, true);
