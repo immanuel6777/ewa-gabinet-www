@@ -29,6 +29,8 @@ try {
     http_response_code(404);
     exit;
 }
+// #262: w środowisku testowym nie działa (tworzy i usuwa test_*, czyli dane tego środowiska); test_token i tak jest tam pusty
+if (bon_srodowisko_testowe($k)) { http_response_code(404); exit; }
 $token = (string)($k['test_token'] ?? '');
 if (strlen($token) < 24 || !hash_equals($token, (string)($_GET['token'] ?? ''))) {
     http_response_code(404);

@@ -16,14 +16,110 @@ const BON_STREFA = 'Europe/Warsaw';
 // marka (Bartek 27.11 – jak firma.marka w src/data/kontakt.yaml): podpisy, tematy maili, PDF, panel. NAP (firma.nazwa) zostaje w stopce
 const BON_MARKA = ['mian' => 'Gabinet Podologiczny EWA', 'dop' => 'Gabinetu Podologicznego EWA', 'miejsc' => 'Gabinecie Podologicznym EWA'];
 
+// --- środowisko testowe (#262, Backend 2, 2026-11-28) ---
+// Katalog strony na OVH (ten, do którego Git OVH pobiera paczkę) o nazwie kończącej się na „-test” (np. astro-test) = środowisko
+// testowe: konfig z <katalog domowy>/konfig-test/bony.php (osobny katalog = osobne dzienniki, znaczniki i pliki trybu „plik”),
+// a ten plik MUSI mieć 'srodowisko' => 'test'. Inny katalog (astro-www) = konfig/bony.php jak dotąd. Wybór po katalogu, nie po
+// nagłówku Host (ten ustawia klient; cron nie ma go wcale). W środowisku testowym kod WYMUSZA wyłączniki z BON_TEST_WYMUSZONE
+// (po scaleniu ustawień, więc lib/ustawienia.php ani konfig ich nie włączą), a bon_siec_zablokuj() pilnuje każdego wyjścia na
+// zewnątrz (Easytools, Mailjet, SMTP, mail()) – poza sondą sieci log.php?siec=1 (DNS/TCP/HTTPS bez kluczy, celowo: #363).
+// Baza w trybie testowym musi mieć „test” w nazwie. Instrukcja: plan/BONY-SRODOWISKO-TESTOWE.md.
+const BON_TEST_WYMUSZONE = [
+    'mail_tryb' => 'plik',            // maile i powiadomienia tylko do plików w konfig-test/ (podgląd treści bez wysyłki)
+    'mail_zapas' => false,
+    'mail_zapas_test_do' => null,
+    'sync_tryb' => 'wylaczony',       // bez synchronizacji z Easytools
+    'webhook_tryb' => 'log',          // dzwonek nie tworzy bonów
+    'straznik' => false,
+    'easytools_odbieraj_dostep' => false,
+    'tabele_przedrostek' => 'test_',  // tylko tabele test_* (próba przywrócenia kopii z #260 – w osobnej bazie, nie tutaj)
+    // klucze puste nawet wtedy, gdy ktoś wklei je do konfigu testowego – klucze Easytools i Mailjeta są te same co na produkcji
+    'easytools_api_key' => '',
+    'mailjet_api_key' => '',
+    'mailjet_api_secret' => '',
+    'mail_smtp_haslo' => '',
+    'test_token' => '',               // test-ovh.php (CREATE/DROP test_*) w środowisku testowym nie działa
+];
+
+/** 'test' dla katalogu strony z końcówką „-test”, inaczej 'produkcja'. */
+function bon_srodowisko_katalogu(string $katalogStrony): string {
+    return preg_match('/-test$/i', bon_katalog_nazwa($katalogStrony)) ? 'test' : 'produkcja';
+}
+
+/** Sama nazwa katalogu (ukośniki Windows i końcowy „/” bez znaczenia). */
+function bon_katalog_nazwa(string $katalog): string {
+    return basename(rtrim(str_replace('\\', '/', $katalog), '/'));
+}
+
+/** Ścieżka konfigu: BONY_KONFIG (testy, podgląd) albo z katalogu strony; [plik, czy katalog wymaga trybu test]. */
+function bon_konfig_sciezka(?string $zmienna, string $katalogStrony): array {
+    if ($zmienna !== null && $zmienna !== '') return [$zmienna, false];
+    $test = bon_srodowisko_katalogu($katalogStrony) === 'test';
+    return [dirname($katalogStrony) . ($test ? '/konfig-test/bony.php' : '/konfig/bony.php'), $test];
+}
+
+/** dbname z DSN-a MySQL („…;dbname=X;…”); SQLite – nazwa pliku bazy. Pusty tekst, gdy nie da się ustalić. */
+// Przegląd #397 (runda 2): tylko klucz `dbname` po „mysql:” albo „;”, z wielkością liter jak w PDO; dwa `dbname` = błąd
+// (nie zgadujemy, którą bazę PDO wybierze – mogłaby to być produkcyjna).
+function bon_baza_nazwa(string $dsn): string {
+    if (str_starts_with($dsn, 'sqlite:')) return basename(substr($dsn, 7));
+    if (!str_starts_with($dsn, 'mysql:')) return '';
+    // „;;” to w DSN-ie PDO średnik WEWNĄTRZ wartości – nie rozkładamy tego, tylko odmawiamy (nazwa bazy nie ma średników)
+    if (str_contains($dsn, ';;')) throw new RuntimeException('db_dsn: średnik w wartości („;;”) – nieobsługiwane');
+    $nazwy = [];
+    foreach (explode(';', substr($dsn, 6)) as $para) {
+        [$klucz, $wartosc] = array_pad(explode('=', $para, 2), 2, null);
+        // PDO pomija białe znaki przed kluczem („; dbname=…”, tab) – inaczej „dbname=bonytest; dbname=ewaprod” przeszłoby jako test
+        if (ltrim($klucz, " \t\r\n") === 'dbname' && $wartosc !== null) $nazwy[] = $wartosc;
+    }
+    if (count($nazwy) > 1) throw new RuntimeException('db_dsn: dbname podane więcej niż raz');
+    return $nazwy[0] ?? '';
+}
+
+function bon_srodowisko_testowe(array $k): bool {
+    return ($k['srodowisko'] ?? '') === 'test';
+}
+
+/** Twarda blokada wyjścia na zewnątrz w środowisku testowym – przed wszystkimi zaczepami testów (easytools_http, _test_mail). */
+function bon_siec_zablokuj(array $k, string $co): void {
+    if (bon_srodowisko_testowe($k)) throw new RuntimeException("środowisko testowe: $co wyłączone");
+}
+
 function bon_konfig(): array {
-    $plik = getenv('BONY_KONFIG') ?: dirname(__DIR__, 4) . '/konfig/bony.php';
-    if (!is_file($plik)) throw new RuntimeException('brak konfiguracji bonów');
+    $zmienna = getenv('BONY_KONFIG') ?: null;
+    [$plik, $katalogTest] = bon_konfig_sciezka($zmienna, dirname(__DIR__, 3));
+    return bon_konfig_wczytaj($plik, $katalogTest, $zmienna ? null : dirname(__DIR__, 3));
+}
+
+/** Wczytanie i scalenie konfigu (osobno od bon_konfig, żeby testy sprawdziły katalog *-test bez prawdziwego katalogu). */
+// $katalogStrony: gdy konfig ma 'tylko_katalog' (np. 'astro-www' w konfig/bony.php produkcji), wczytanie z innego katalogu strony
+// = błąd – katalog testowy nazwany bez końcówki „-test” nie przejmie po cichu konfigu produkcji. null = bez sprawdzenia (BONY_KONFIG).
+function bon_konfig_wczytaj(string $plik, bool $katalogTest, ?string $katalogStrony = null): array {
+    if (!is_file($plik)) throw new RuntimeException($katalogTest ? 'brak konfiguracji środowiska testowego (konfig-test/bony.php)' : 'brak konfiguracji bonów');
     $k = require $plik;
     if (!is_array($k)) throw new RuntimeException('konfiguracja bonów nie zwraca tablicy');
+    $srodowisko = $k['srodowisko'] ?? 'produkcja';
+    if (!in_array($srodowisko, ['produkcja', 'test'], true)) throw new RuntimeException('zła wartość srodowisko w konfiguracji (produkcja albo test)');
+    // katalog *-test z konfigiem bez 'srodowisko' => 'test' (np. skopiowany konfig produkcji) = błąd, nigdy cicha praca jak produkcja
+    if ($katalogTest && $srodowisko !== 'test') throw new RuntimeException('konfig-test/bony.php bez srodowisko = test');
+    // przegląd #397: tryb testowy tylko na bazie z „test” w nazwie – kopia konfigu produkcji z dopisanym srodowisko = test
+    // nie ruszy prawdziwej bazy bonów (sekrety i tak kasuje BON_TEST_WYMUSZONE)
+    if ($srodowisko === 'test' && !str_contains(mb_strtolower(bon_baza_nazwa((string)($k['db_dsn'] ?? ''))), 'test')) {
+        throw new RuntimeException('środowisko testowe: nazwa bazy w db_dsn musi zawierać „test”');
+    }
+    $tylko = (string)($k['tylko_katalog'] ?? '');
+    if ($tylko !== '' && $katalogStrony !== null && bon_katalog_nazwa($katalogStrony) !== $tylko) {
+        throw new RuntimeException('konfig bonów przypięty do innego katalogu strony (tylko_katalog)');
+    }
     // 2026-11-24 (wpis 11:30): domyślne w kodzie ← lib/ustawienia.php z repo ← konfig/bony.php na serwerze (serwer wygrywa)
     $k['_serwer_klucze'] = array_keys($k);
     $k['_katalog'] = dirname($plik);
+    $k['srodowisko'] = $srodowisko;
+    $k = bon_konfig_scal($k);
+    return $srodowisko === 'test' ? array_replace($k, BON_TEST_WYMUSZONE) : $k;
+}
+
+function bon_konfig_scal(array $k): array {
     return $k + bon_ustawienia_repo() + [
         'webhook_tryb' => 'log',
         'tabele_przedrostek' => '',
@@ -564,6 +660,7 @@ function bon_powiadom(array $k, string $temat, string $tresc, ?array $dane = nul
         . "--$granica\r\nContent-Type: text/html; charset=UTF-8\r\nContent-Transfer-Encoding: base64\r\n\r\n" . chunk_split(base64_encode($html))
         . "--$granica--\r\n";
     $argumenty = [implode(', ', $do), '=?UTF-8?B?' . base64_encode($temat) . '?=', $cialo, implode("\r\n", $naglowki)];
+    bon_siec_zablokuj($k, 'mail() (powiadomienia)'); // #262: przed zaczepą testów
     // testy (#273): $k['_test_mail'] zamiast prawdziwego mail() – także w test-ovh.php nic nie wychodzi
     $ok = is_callable($k['_test_mail'] ?? null) ? (bool)($k['_test_mail'])(...$argumenty) : @mail(...$argumenty);
     if (!$ok) {

@@ -180,6 +180,7 @@ function bon_mailjet_zerwanie(array $k, string $operacja, int $proby, int $zerwa
 
 function bon_mailjet_sonda(array $k): array {
     if ($k['mail_tryb'] === 'plik') return ['pominieta' => 'tryb plik'];
+    bon_siec_zablokuj($k, 'Mailjet (sonda)'); // #262
     require_once __DIR__ . '/diagnostyka-sieci.php';
     $skrot = static fn(array $w) => array_intersect_key($w, array_flip(['ok', 'http', 'ms', 'tcp_ms', 'tls_ms', 'blad_nr', 'blad', 'etap']));
     return [
@@ -222,6 +223,7 @@ function bon_mailjet_proba(array $k, string $do, string $temat, string $tekst, s
         return ['blad' => null, 'http' => 200, 'status' => 'success', 'id' => [random_int(100000, 999999)], 'ponow' => false];
     }
 
+    bon_siec_zablokuj($k, 'Mailjet (wysyłka)'); // #262
     $klucz = (string)($k['mailjet_api_key'] ?? '');
     $sekret = (string)($k['mailjet_api_secret'] ?? '');
     if ($klucz === '' || $sekret === '' || str_starts_with($klucz, 'WKLEJ')) return $zly('brak kluczy Mailjet w konfigu');
@@ -457,6 +459,7 @@ function bon_mailjet_status(array $k, int|string $id): array {
  */
 function bon_mailjet_nadawca(array $k): array {
     if (($k['mail_tryb'] ?? '') === 'plik') return ['zatwierdzony' => null, 'pominieto' => 'tryb plik'];
+    bon_siec_zablokuj($k, 'Mailjet (nadawca)'); // #262
     $w = bon_mail_wiadomosc($k, 'x@example.com', '', '', '', []);
     $adres = (string)($w['od'] ?? '');
     if ($adres === '') return ['zatwierdzony' => null, 'blad' => 'zły mail_nadawca'];
@@ -491,6 +494,7 @@ function bon_mailjet_status_proba(array $k, int|string $id): array {
         return ['status' => $http === 200 ? (isset($k['mailjet_test_status']) ? (string)$k['mailjet_test_status'] : 'sent') : null,
             'http' => $http, 'blad' => $http === 200 ? null : 'HTTP ' . $http];
     }
+    bon_siec_zablokuj($k, 'Mailjet (status)'); // #262
     $ch = curl_init('https://api.mailjet.com/v3/REST/message/' . rawurlencode((string)$id));
     curl_setopt_array($ch, [
         CURLOPT_USERPWD => (string)($k['mailjet_api_key'] ?? '') . ':' . (string)($k['mailjet_api_secret'] ?? ''),

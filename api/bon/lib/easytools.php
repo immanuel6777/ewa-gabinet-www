@@ -23,6 +23,7 @@ const BON_ET_API = 'https://cart.easy.tools/api/v1';
 
 /** Wywołanie API Easytools: [kod HTTP, zdekodowany JSON]. Testy podstawiają $k['easytools_http'] (callable). */
 function bon_et_api(array $k, string $metoda, string $sciezka, array $q = [], ?array $body = null): array {
+    bon_siec_zablokuj($k, 'API Easytools'); // #262: przed zaczepą testów easytools_http
     if (isset($k['easytools_http']) && is_callable($k['easytools_http'])) return ($k['easytools_http'])($metoda, $sciezka, $q, $body);
     $url = BON_ET_API . $sciezka . ($q ? '?' . http_build_query($q) : '');
     $naglowki = ['Authorization: Bearer ' . (string)$k['easytools_api_key'], 'Accept: application/json'];

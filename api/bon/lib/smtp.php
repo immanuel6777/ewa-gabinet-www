@@ -100,6 +100,7 @@ function bon_smtp_wyslij(array $k, array $w): array {
             'naglowki' => explode("\r\n", substr($mime, 0, (int)strpos($mime, "\r\n\r\n")))], JSON_UNESCAPED_UNICODE) . "\n", FILE_APPEND);
         return ['blad' => null, 'kod' => 250, 'odp' => '250 OK (tryb plik)', 'mozliwe_wyslane' => false];
     }
+    bon_siec_zablokuj($k, 'SMTP OVH'); // #262
     $host = (string)$k['mail_smtp_host'];
     $port = (int)$k['mail_smtp_port'];
     $kontekst = stream_context_create(['ssl' => ['peer_name' => $host, 'verify_peer' => true, 'verify_peer_name' => true]]);

@@ -219,6 +219,31 @@ function bon_diagnostyka(array $k, int $ile = 10, int $dni = 2, int $bony = 20, 
         'wersja' => $wersja, // commit i data buildu (src/pages/api/bon/lib/wersja.json.ts) – czy wrzuta doszła
         'php' => PHP_VERSION,
         'konfig' => [
+            // #262: produkcja / test i nazwa katalogu strony (bez ścieżki) – po wrzucie widać, że wybór konfigu po katalogu trafia
+            'srodowisko' => (string)($k['srodowisko'] ?? 'produkcja'),
+            'katalog_strony' => basename(dirname(__DIR__, 3)),
+            // #408: alarm martwego crona – ustawiony / zly adres / brak (bez adresu: UUID pingu to sekret); błąd biblioteki albo
+            // dziwna wartość w konfigu nie może dać 500 log.php (przegląd Maszynisty D2, jak baza_skrot) – sama klasa błędu
+            'cron_ping' => (static function () use ($k): string {
+                try {
+                    if (!is_file(__DIR__ . '/cron-ping.php')) return 'brak biblioteki';
+                    require_once __DIR__ . '/cron-ping.php';
+                    return bon_cron_ping_stan($k);
+                } catch (Throwable $e) {
+                    return '? (' . get_class($e) . ')';
+                }
+            })(),
+            // przegląd #397: skrót nazwy bazy (8 znaków sha256, bez nazwy) – produkcja i test muszą mieć różne
+            // log.php to monitoring i źródło strażnika – błąd odczytu DSN nie może dać 500 (przegląd #397, runda 3)
+            'baza_skrot' => (static function () use ($k): string {
+                try {
+                    $nb = bon_baza_nazwa((string)($k['db_dsn'] ?? ''));
+                    return $nb === '' ? '' : substr(hash('sha256', $nb), 0, 8);
+                } catch (Throwable $e) {
+                    return '? (' . mb_substr($e->getMessage(), 0, 80) . ')';
+                }
+            })(),
+            'tylko_katalog' => (string)($k['tylko_katalog'] ?? ''), // pusty = konfig nie jest przypięty do katalogu (plan/BONY-SRODOWISKO-TESTOWE.md)
             'webhook_tryb' => $k['webhook_tryb'],
             'prog_wstrzymania' => $k['prog_wstrzymania'],
             // wpis 21:47: progi kamieni – do ilu zł, nazwa, ważność (miesiące)
@@ -262,7 +287,8 @@ function bon_diagnostyka(array $k, int $ile = 10, int $dni = 2, int $bony = 20, 
             catch (PDOException) { $wynik['baza']['tabele'][$t] = 'brak tabeli'; }
         }
         // resztki po test-ovh.php (Backend 28.11): same nazwy tabel test_*, bez treści; pusta lista = sprzątanie zadziałało
-        $wynik['baza']['tabele_testowe'] = bon_log_tabele_testowe($pdo);
+        // #262: w środowisku testowym tabele test_* to jego dane, nie resztki po test-ovh.php
+        $wynik['baza']['tabele_testowe'] = bon_srodowisko_testowe($k) ? 'środowisko testowe – tabele test_* to dane tego środowiska' : bon_log_tabele_testowe($pdo);
         $wynik['bony'] = bon_log_bony($k, $pdo, $bony);
         $wynik['realizacje'] = bon_log_realizacje($k, $pdo, 10);
         // każda nieudana próba to 2 wpisy (login+IP i samo IP)

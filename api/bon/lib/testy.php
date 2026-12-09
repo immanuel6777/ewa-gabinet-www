@@ -23,6 +23,7 @@ require_once __DIR__ . '/testy-bledy.php'; // #256
 require_once __DIR__ . '/testy-zwrot-szukaj.php'; // #227 (Backend 2)
 require_once __DIR__ . '/testy-maile-tresc.php';
 require_once __DIR__ . '/testy-numer-zamowienia.php'; // #219 (Backend 2)
+require_once __DIR__ . '/testy-srodowisko.php'; // #262 (Backend 2)
 require_once __DIR__ . '/testy-straznik.php'; // #259
 require_once __DIR__ . '/testy-segment.php'; // szukanie po segmencie numeru (Backend 2, 27.11)
 require_once __DIR__ . '/testy-anonimizacja.php'; // #264 (Backend 2): na końcu listy – anonimizuje stare bony w tabelach testowych
@@ -689,5 +690,5 @@ function bon_testy(array $kBaza, PDO $pdo): array {
     foreach (glob($katW . '/*') ?: [] as $f) is_dir($f) ? @rmdir($f) : @unlink($f);
     @rmdir($katW);
 
-    return array_merge($wyniki, bon_testy_panel($k, $pdo), bon_testy_sync($k, $pdo), bon_testy_krok1($k, $pdo), bon_testy_krok4($k, $pdo), bon_testy_obsluga($k, $pdo), bon_testy_rezygnacja($k, $pdo), bon_testy_p10($k, $pdo), bon_testy_zwroty($k, $pdo), bon_testy_konta($k, $pdo), bon_testy_raport($k, $pdo), bon_testy_zwrot_szukaj($k, $pdo), bon_testy_dostep($k, $pdo), bon_testy_bledy($k, $pdo), bon_testy_maile_tresc($k, $pdo), bon_testy_numer_zamowienia($k, $pdo), bon_testy_straznik($k, $pdo), bon_testy_segment($k, $pdo), bon_testy_anonimizacja($k, $pdo));
+    return array_merge($wyniki, bon_testy_panel($k, $pdo), bon_testy_sync($k, $pdo), bon_testy_krok1($k, $pdo), bon_testy_krok4($k, $pdo), bon_testy_obsluga($k, $pdo), bon_testy_rezygnacja($k, $pdo), bon_testy_p10($k, $pdo), bon_testy_zwroty($k, $pdo), bon_testy_konta($k, $pdo), bon_testy_raport($k, $pdo), bon_testy_zwrot_szukaj($k, $pdo), bon_testy_dostep($k, $pdo), bon_testy_bledy($k, $pdo), bon_testy_maile_tresc($k, $pdo), bon_testy_numer_zamowienia($k, $pdo), bon_testy_straznik($k, $pdo), bon_testy_segment($k, $pdo), bon_testy_srodowisko($k, $pdo), bon_testy_anonimizacja($k, $pdo));
 }
