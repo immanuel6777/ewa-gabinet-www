@@ -44,12 +44,16 @@ function bon_mail_tresc(array $k, array $bony): array {
             'kolor' => bon_kolor($k, $b), // obraz w szablonie HTML: klucz „kamien:<kolor>” w mapie OBRAZY_BONOW
         ];
     }
+    // R2-7 (#419): któryś bon przedłużony albo z datą zmienioną przez admina → zamiast „N miesięcy od dnia zakupu” data (przy kilku – ta przy numerze)
+    $waznoscDo = !array_filter($bony, static fn($b) => bon_waznosc_zmieniona($k, $b)) ? null
+        : ($n === 1 ? 'do ' . $lista[0]['do'] : 'do daty podanej przy numerze bonu');
     $wstep = $n === 1
         ? 'Dziękujemy za zakup bonu podarunkowego. Bon jest w załączniku jako plik PDF – można go wydrukować albo przesłać dalej.'
         : "Dziękujemy za zakup bonów podarunkowych. Każdy z $n bonów jest w załączniku jako osobny plik PDF – można je wydrukować albo przesłać dalej.";
     $zasady = [
         'Bon jest na zabiegi podologiczne w ' . BON_MARKA['miejsc'] . ', ' . $kontakt['ulica'] . ' w Pabianicach.',
-        "Niewykorzystana kwota zostaje na bonie na kolejną wizytę. Bon jest ważny $miesiace od dnia zakupu.", // wpis 10:10 (25.11): „od zakupu” w tekstach; liczone nadal od dnia zapłaty
+        // wpis 10:10 (25.11): „od zakupu” w tekstach; liczone nadal od dnia zapłaty. R2-7 (#419): po przedłużeniu albo zmianie daty – sama data
+        'Niewykorzystana kwota zostaje na bonie na kolejną wizytę. Bon jest ważny ' . ($waznoscDo ?? "$miesiace od dnia zakupu") . '.',
         'Termin wizyty można zarezerwować przez Booksy albo telefonicznie: ' . $kontakt['telefon'] . '. Przy rezerwacji wystarczy podać numer bonu.',
     ];
     // wpis 17:47 (decyzja Bartka): rezygnacje kierujemy na formularz /bon (tylko on blokuje bon od razu). Włączane razem z nowym
@@ -87,7 +91,7 @@ function bon_mail_tresc(array $k, array $bony): array {
     // wpis 22:47: szablon frontu (mail-bon.tpl, #101) za przełącznikiem mail_szablon_html; ten sam HTML dla Mailjet i SMTP OVH.
     // Brak pliku albo niewypełniony znacznik → zostaje HTML wyżej (mail zawsze wychodzi).
     if (!empty($k['mail_szablon_html'])) {
-        $zSzablonu = bon_mail_html_z_szablonu($k, $lista, $wstep, $miesiace, (bool)$puste);
+        $zSzablonu = bon_mail_html_z_szablonu($k, $lista, $wstep, $miesiace, (bool)$puste, $waznoscDo);
         if ($zSzablonu !== null) $html = $zSzablonu;
     }
     return [$temat, $tekst, $html];
@@ -99,7 +103,7 @@ function bon_mail_tresc(array $k, array $bony): array {
  * <!--PUSTE_DLA_OD--> w wersji dla 1 albo kilku bonów (gdy są puste linie), <!--REZYGNACJA--> wg mail_zdanie_rezygnacja,
  * wartości przez htmlspecialchars, na końcu bez znaczników-komentarzy. Null = nie da się (brak pliku, mapy, zostały znaczniki).
  */
-function bon_mail_html_z_szablonu(array $k, array $lista, string $wstep, string $miesiace, bool $puste): ?string {
+function bon_mail_html_z_szablonu(array $k, array $lista, string $wstep, string $miesiace, bool $puste, ?string $waznoscDo = null): ?string {
     $plik = (string)($k['mail_szablon_plik'] ?? (__DIR__ . '/mail-bon.tpl'));
     $tpl = is_file($plik) ? (string)file_get_contents($plik) : '';
     if ($tpl === '' || !preg_match('/<!-- OBRAZY_BONOW (\{.*?\}) -->/', $tpl, $m) || !preg_match('/<!--BON-->(.*?)<!--\/BON-->/s', $tpl, $mb)) {
@@ -124,6 +128,15 @@ function bon_mail_html_z_szablonu(array $k, array $lista, string $wstep, string 
         : preg_replace(['/' . ($n === 1 ? '<!--PUSTE_N-->.*?<!--\/PUSTE_N-->' : '<!--PUSTE_1-->.*?<!--\/PUSTE_1-->') . '/s', '/<!--\/?(PUSTE_DLA_OD|PUSTE_1|PUSTE_N)-->/'], '', $html);
     $html = !empty($k['mail_zdanie_rezygnacja']) ? preg_replace('/<!--\/?REZYGNACJA-->/', '', (string)$html)
         : preg_replace('/<!--REZYGNACJA-->.*?<!--\/REZYGNACJA-->/s', '', (string)$html);
+    // R2-7 (#419): przedłużony bon – „ważny do DD.MM.RRRR.” zamiast „ważny {{WAZNOSC}} od dnia zakupu.” szablonu frontu
+    // Gdy front zmieni to zdanie i nic się nie podmieni → null = HTML zapasowy (poprawny), zamiast „ważny do X od zakupu”
+    if ($waznoscDo !== null) {
+        $html = preg_replace('/\{\{WAZNOSC\}\}(?:\s|&nbsp;|\x{00A0})+od dnia zakupu/u', '{{WAZNOSC}}', (string)$html, -1, $ile) ?? $html;
+        if ($ile === 0) {
+            bon_zdarzenie($k, 'mail-szablon', ['blad' => 'brak zdania „{{WAZNOSC}} od dnia zakupu” dla przedłużonego bonu']);
+            return null;
+        }
+    }
     $pierwszy = $lista[0];
     $kilka = $n % 10 >= 2 && $n % 10 <= 4 && ($n % 100 < 12 || $n % 100 > 14); // 2–4 bony, 5+ bonów
     $html = strtr((string)$html, [
@@ -131,7 +144,7 @@ function bon_mail_html_z_szablonu(array $k, array $lista, string $wstep, string 
             : $n . ($kilka ? ' bony podarunkowe' : ' bonów podarunkowych') . ' – PDF-y w załączniku'),
         '{{TYTUL}}' => $e($n === 1 ? 'Twój bon podarunkowy' : 'Twoje bony podarunkowe'),
         '{{WSTEP}}' => $e($wstep),
-        '{{WAZNOSC}}' => $e($miesiace),
+        '{{WAZNOSC}}' => $e($waznoscDo ?? $miesiace),
     ]);
     $html = preg_replace('/<!-- OBRAZY_BONOW .*? -->/', '', $html) ?? $html;
     if (preg_match('/\{\{[A-Z_]+\}\}|<!--\/?(BON|DLA|PUSTE|REZYGNACJA)/', $html)) {

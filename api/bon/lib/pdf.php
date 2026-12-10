@@ -156,7 +156,8 @@ function bon_pdf(array $bon, array $k): string {
     foreach ([
         'Przy każdej wizycie wartość zabiegu odejmujemy od salda. Niewykorzystana kwota zostaje na bonie na kolejną wizytę.',
         'Jeśli zabieg kosztuje więcej niż saldo, różnicę można dopłacić na miejscu.',
-        "Bon jest ważny $miesiace od dnia zakupu. Po tym terminie wygasa.", // wpis 10:10 (25.11): „od zakupu” w tekstach; liczone od dnia zapłaty
+        // wpis 10:10 (25.11): „od zakupu” w tekstach; liczone od dnia zapłaty. R2-7 (#419): po przedłużeniu albo zmianie daty – sama data
+        (bon_waznosc_zmieniona($k, $bon) ? "Bon jest ważny do $waznosc." : "Bon jest ważny $miesiace od dnia zakupu.") . ' Po tym terminie wygasa.',
         'Saldo i ważność sprawdzisz, skanując kod QR.',
     ] as $z) {
         $pdf->SetX(15);

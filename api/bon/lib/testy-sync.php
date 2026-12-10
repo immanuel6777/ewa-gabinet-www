@@ -493,7 +493,9 @@ function bon_testy_sync(array $k, PDO $pdo): array {
     $t('mail: „Bon Szafirowy o wartości 300 zł”, ważny 6 miesięcy – w tekście i HTML', str_contains($tekstMaila, "Bon Szafirowy o wartości 300\u{00A0}zł, numer " . $brub[0]['code'])
         && str_contains($htmlMaila, "Bon Szafirowy o wartości 300\u{00A0}zł") && str_contains($tekstMaila, 'ważny 6 miesięcy'), $tekstMaila);
     $b250 = array_replace($bd[0], ['initial_pln' => '250.00', 'price_id' => 'Dowolna kwota (od 180 zł)']);
-    $b400 = array_replace($bd[0], ['initial_pln' => '400.00', 'price_id' => 'Dowolna kwota (od 180 zł)', 'code' => 'EWA-CCCC-4444']);
+    // R2-7: data ważności zgodna z kamieniem (400 zł = 12 mies.), inaczej bon wygląda na przedłużony i mail podaje samą datę
+    $zgodnaWaznosc = static fn(array $b, int $mies) => array_replace($b, ['expires_at' => bon_waznosc(new DateTimeImmutable(substr((string)$b['created_at'], 0, 10), new DateTimeZone(BON_STREFA)), $mies)]);
+    $b400 = $zgodnaWaznosc(array_replace($bd[0], ['initial_pln' => '400.00', 'price_id' => 'Dowolna kwota (od 180 zł)', 'code' => 'EWA-CCCC-4444']), 12);
     [, $t250] = bon_mail_tresc($k, [$b250]);
     [, $t400] = bon_mail_tresc($k, [$b400]);
     [, $tMix] = bon_mail_tresc($k, [$b250, $b400]);
@@ -593,7 +595,7 @@ function bon_testy_sync(array $k, PDO $pdo): array {
     file_put_contents($katS . '/mail-bon.tpl', $wzor);
     $kS = array_replace($k, ['mail_szablon_html' => true, 'mail_szablon_plik' => $katS . '/mail-bon.tpl', 'mail_zdanie_rezygnacja' => true]);
     $bonS = array_replace($b[0], ['code' => 'EWA-AAAA-1111', 'initial_pln' => '300.00', 'price_id' => 'Bon Rubinowy', 'dla' => 'Ola <b>&', 'od' => 'Ania']);
-    $bonS2 = array_replace($b[0], ['code' => 'EWA-BBBB-2222', 'initial_pln' => '400.00', 'price_id' => 'bon-dowolna', 'dla' => null, 'od' => null]);
+    $bonS2 = $zgodnaWaznosc(array_replace($b[0], ['code' => 'EWA-BBBB-2222', 'initial_pln' => '400.00', 'price_id' => 'bon-dowolna', 'dla' => null, 'od' => null]), 12);
     [, $tekstS, $htmlS] = bon_mail_tresc($kS, [$bonS]);
     [, , $htmlS2] = bon_mail_tresc(array_replace($kS, ['mail_zdanie_rezygnacja' => false]), [$bonS, $bonS2]);
     [, , $htmlWyl] = bon_mail_tresc(array_replace($kS, ['mail_szablon_html' => false]), [$bonS]);
@@ -629,6 +631,37 @@ function bon_testy_sync(array $k, PDO $pdo): array {
                 str_contains($hP, 'EWA-BBBB-2222') && str_contains($hP, 'Bon Szmaragdowy') && !str_contains($hP, '{{'), mb_substr($hP, 0, 300));
         }
     }
+
+    // --- R2-7 (#419, Bartek 9.12 23:30 „OK, zmieniaj”): przedłużony bon albo data zmieniona przez admina → „Bon jest ważny do DD.MM.RRRR.” ---
+    $bonP = array_replace($bonS, ['przedluzony_at' => '2027-06-01 10:00:00', 'expires_at_pierwotna' => substr((string)$bonS['expires_at'], 0, 10),
+        'expires_at' => bon_waznosc(new DateTimeImmutable(substr((string)$bonS['expires_at'], 0, 10), new DateTimeZone(BON_STREFA)), 3)]);
+    $doP = bon_data_tekst(substr((string)$bonP['expires_at'], 0, 10));
+    $bonA = array_replace($bonS2, ['expires_at' => '2028-01-31']); // admin zmienił datę (akcja „waznosc”), bez przedluzony_at
+    $t('R2-7: bon_waznosc_zmieniona – zwykły bon nie, przedłużony tak, data od admina tak, bez daty zakupu nie',
+        !bon_waznosc_zmieniona($k, $bonS) && !bon_waznosc_zmieniona($k, $bonS2) && bon_waznosc_zmieniona($k, $bonP) && bon_waznosc_zmieniona($k, $bonA)
+        && !bon_waznosc_zmieniona($k, array_replace($bonA, ['created_at' => null])));
+    file_put_contents($katS . '/zdanie.tpl', str_replace('<p>ważny {{WAZNOSC}}</p>', '<p>Bon jest ważny {{WAZNOSC}} od dnia zakupu.</p>', $wzor));
+    $kZ = array_replace($kS, ['mail_szablon_plik' => $katS . '/zdanie.tpl']);
+    [, $tP, $hP1] = bon_mail_tresc($kZ, [$bonP]);
+    [, $tZ, $hZ] = bon_mail_tresc($kZ, [$bonS]);
+    [, $tA] = bon_mail_tresc($kZ, [$bonA]);
+    [, $tMixP, $hMixP] = bon_mail_tresc($kZ, [$bonP, $bonS2]);
+    $t('R2-7 mail: przedłużony bon → „Bon jest ważny do DD.MM.RRRR.” w tekście i szablonie, bez „od dnia zakupu”, bez znaczników',
+        str_contains($tP, "Bon jest ważny do $doP.") && !str_contains($tP, 'od dnia zakupu') && str_contains($hP1, "Bon jest ważny do $doP.</p>")
+        && !str_contains($hP1, 'od dnia zakupu') && $bezZnacznikow($hP1), $tP . "\n" . $hP1);
+    $t('R2-7 mail: zwykły bon bez zmian („6 miesięcy od dnia zakupu”), data od admina → „do 31.01.2028.”, koszyk z przedłużonym → „do daty podanej przy numerze bonu”',
+        str_contains($tZ, 'Bon jest ważny 6 miesięcy od dnia zakupu.') && str_contains($hZ, 'Bon jest ważny 6 miesięcy od dnia zakupu.</p>')
+        && str_contains($tA, 'Bon jest ważny do 31.01.2028.') && str_contains($tMixP, 'Bon jest ważny do daty podanej przy numerze bonu.')
+        && str_contains($hMixP, 'Bon jest ważny do daty podanej przy numerze bonu.</p>'), $tA . "\n" . $tMixP);
+    file_put_contents($katS . '/inne.tpl', str_replace('<p>ważny {{WAZNOSC}}</p>', '<p>Bon jest ważny {{WAZNOSC}} od zakupu.</p>', $wzor));
+    [, , $hInne] = bon_mail_tresc(array_replace($kS, ['mail_szablon_plik' => $katS . '/inne.tpl']), [$bonP]);
+    [, , $hInneZw] = bon_mail_tresc(array_replace($kS, ['mail_szablon_plik' => $katS . '/inne.tpl']), [$bonS]);
+    $t('R2-7 mail: szablon z innym zdaniem („od zakupu”) – przedłużony bon idzie HTML-em zapasowym z datą, zwykły dalej z szablonu',
+        !str_contains($hInne, 'x.test') && str_contains($hInne, "Bon jest ważny do $doP.") && !str_contains($hInne, "$doP od")
+        && str_contains($hInneZw, 'x.test') && str_contains($hInneZw, 'ważny 6 miesięcy od zakupu'), $hInne);
+    @unlink($katS . '/inne.tpl');
+    $t('R2-7 PDF: przedłużony bon i bon z datą od admina – PDF powstaje', str_starts_with(bon_pdf($bonP, $k), '%PDF') && str_starts_with(bon_pdf($bonA, $k), '%PDF'));
+    @unlink($katS . '/zdanie.tpl');
     @unlink($katS . '/mail-bon.tpl');
     @rmdir($katS);
 

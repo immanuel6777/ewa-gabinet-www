@@ -308,6 +308,19 @@ function bon_waznosc(DateTimeImmutable $zakup, int $miesiecy): string {
     return sprintf('%04d-%02d-%02d', $r, $m, $d);
 }
 
+/**
+ * R2-7 (#419, Bartek 9.12 23:30 „OK, zmieniaj”): czy data ważności bonu różni się od tej z kamienia i dnia zapłaty –
+ * przedłużenie (panel, /bon) albo zmiana daty przez admina. Wtedy mail i PDF podają samą datę („Bon jest ważny do DD.MM.RRRR.”),
+ * bo „ważny N miesięcy od dnia zakupu” byłoby nieprawdą. Bez czytelnej daty zakupu: false (zdanie jak dotąd).
+ */
+function bon_waznosc_zmieniona(array $k, array $bon): bool {
+    if (!empty($bon['przedluzony_at'])) return true;
+    $zakup = substr((string)($bon['created_at'] ?? ''), 0, 10);
+    $d = DateTimeImmutable::createFromFormat('!Y-m-d', $zakup, new DateTimeZone(BON_STREFA));
+    if (!$d || $d->format('Y-m-d') !== $zakup) return false;
+    return substr((string)($bon['expires_at'] ?? ''), 0, 10) !== bon_waznosc($d, (int)bon_kamien_bonu($k, $bon)['waznosc_miesiecy']);
+}
+
 function bon_dni_w_miesiacu(int $r, int $m): int {
     return (int)(new DateTimeImmutable(sprintf('%04d-%02d-01', $r, $m)))->format('t');
 }
