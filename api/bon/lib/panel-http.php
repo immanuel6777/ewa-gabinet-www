@@ -69,3 +69,25 @@ function bon_http_wymagaj_sesji(array $k, PDO $pdo, string $token, bool $takzeZm
     if (!empty($sesja['zmiana_hasla']) && !$takzeZmianaHasla) { bon_json(403, ['ok' => false, 'zmiana_hasla' => true, 'blad' => 'Najpierw ustaw własne hasło.']); exit; }
     return $sesja;
 }
+
+/**
+ * #699 (Kreska, przegląd #694 pkt 5): blok @font-face Lato z gotowej strony (index.html obok api/ – ten sam build), żeby strona
+ * HTML z PHP (komunikat instrukcji) miała font strony. Pliki fontów mają hash w nazwie, zmienny przy buildzie – dlatego bierzemy
+ * je z buildu, nie wpisujemy na sztywno. Zwraca CSS z --font-lato; brak pliku albo bloku = '' (font systemowy, strona działa).
+ */
+function bon_css_lato(?string $index = null): string {
+    $index ??= dirname(__DIR__, 3) . '/index.html';
+    $html = is_file($index) ? (string)file_get_contents($index, false, null, 0, 300000) : '';
+    return preg_match('/<style>(@font-face\{[^<]*?--font-lato:[^<]*?)<\/style>/', $html, $m) ? $m[1] : '';
+}
+
+/** Mała strona HTML z PHP w wyglądzie strony (Lato z buildu, kolory jak w mailach): $trescHtml = gotowy, zescape'owany HTML. */
+function bon_strona_html(string $tytul, string $trescHtml, ?string $index = null): string {
+    $e = static fn(string $s) => htmlspecialchars($s, ENT_QUOTES, 'UTF-8');
+    return '<!doctype html><html lang="pl"><head><meta charset="utf-8"><meta name="robots" content="noindex">'
+        . '<meta name="viewport" content="width=device-width, initial-scale=1"><title>' . $e($tytul) . '</title><style>' . bon_css_lato($index)
+        . 'body{margin:0;background:#EAF2EE;color:#17504B;font:18px/1.6 var(--font-lato,"Segoe UI",Helvetica,Arial,sans-serif)}'
+        . 'main{max-width:36rem;margin:0 auto;padding:2.5rem 1.25rem}a{color:#17504B}'
+        . '.przycisk{display:inline-block;margin-top:.5rem;padding:.8rem 1.5rem;border-radius:999px;background:#236E66;color:#FFFFFF;text-decoration:none;font-weight:700}'
+        . '</style></head><body><main>' . $trescHtml . '</main></body></html>';
+}

@@ -21,10 +21,10 @@ try {
         header('Content-Type: text/html; charset=utf-8');
         header('Cache-Control: no-store');
         header('X-Robots-Tag: noindex, nofollow');
-        echo '<!doctype html><html lang="pl"><meta charset="utf-8"><meta name="robots" content="noindex">'
-            . '<meta name="viewport" content="width=device-width, initial-scale=1"><title>Instrukcja – zaloguj się</title>'
-            . '<p style="font:18px/1.5 sans-serif;margin:2em">Instrukcja jest dostępna po zalogowaniu. '
-            . '<a href="/panel-bonow">Zaloguj się w panelu bonów</a> i otwórz ją z menu ☰.</p></html>';
+        // #699: w wyglądzie strony (Lato z buildu), przycisk-pigułka do logowania
+        // twarde spacje po „w”, „i”, „z” wpisane ręcznie (scripts/twarde-spacje.mjs nie obejmuje odpowiedzi PHP)
+        echo bon_strona_html('Instrukcja – zaloguj się', '<p>Instrukcja jest dostępna po zalogowaniu. Zaloguj się w&nbsp;panelu bonów '
+            . 'i&nbsp;otwórz ją z&nbsp;menu ☰.</p><a class="przycisk" href="/panel-bonow">Zaloguj się w&nbsp;panelu bonów</a>');
         exit;
     }
     if ($plik === null) {
