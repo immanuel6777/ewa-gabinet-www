@@ -485,8 +485,10 @@ function bon_mail_szablon(string $naglowek, string $trescHtml, array $przyciski 
     return '<!doctype html><html lang="pl"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">'
         . '<meta name="x-apple-disable-message-reformatting"><meta name="color-scheme" content="light"><meta name="supported-color-schemes" content="light">'
         . '<title>' . $e($naglowek) . '</title><style>@media (max-width: 620px) { .kontener { width: 100% !important; } .wnetrze { padding: 22px 18px !important; }'
-        . ' .tytul { font-size: 26px !important; } } a { color: #17504B; }</style></head>'
-        . '<body style="margin:0;padding:0;background:#EAF2EE;-webkit-text-size-adjust:100%">'
+        . ' .tytul { font-size: 26px !important; } } a { color: #17504B; }'
+        // #694: autolinki Apple Mail i Gmaila (telefon, data, adres) bez systemowego niebieskiego; nasze linki mają kolor i podkreślenie w style=""
+        . ' a[x-apple-data-detectors] { color: inherit !important; text-decoration: none !important; font-size: inherit !important; font-family: inherit !important; font-weight: inherit !important; line-height: inherit !important; } u + #body a { color: inherit; text-decoration: none; font-size: inherit; font-family: inherit; font-weight: inherit; line-height: inherit; }</style></head>'
+        . '<body id="body" style="margin:0;padding:0;background:#EAF2EE;-webkit-text-size-adjust:100%">'
         . '<table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0" style="background:#EAF2EE"><tr><td align="center" style="padding:24px 12px">'
         . '<table role="presentation" class="kontener" width="600" cellpadding="0" cellspacing="0" border="0" style="width:600px;max-width:600px;background:#FFFFFF;border-radius:24px">'
         . '<tr><td class="wnetrze" style="padding:28px 32px;font-family:' . $e($f) . ';color:#17504B;font-size:17px;line-height:1.6">'

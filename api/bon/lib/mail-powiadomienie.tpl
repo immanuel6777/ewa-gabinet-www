@@ -10,9 +10,12 @@
 <style>
   @media (max-width: 620px) { .kontener { width: 100% !important; } .wnetrze { padding: 22px 18px !important; } .tytul { font-size: 24px !important; } .etykieta { width: 40% !important; } }
   a { color: #17504b; }
+  /* #694: telefon, data i adres wykryte przez Apple Mail (x-apple-data-detectors) i Gmail (u + #body) bez systemowego niebieskiego; nasze linki mają kolor i podkreślenie w style="" */
+  a[x-apple-data-detectors] { color: inherit !important; text-decoration: none !important; font-size: inherit !important; font-family: inherit !important; font-weight: inherit !important; line-height: inherit !important; }
+  u + #body a { color: inherit; text-decoration: none; font-size: inherit; font-family: inherit; font-weight: inherit; line-height: inherit; }
 </style>
 </head>
-<body style="margin:0;padding:0;background:#eaf2ee;-webkit-text-size-adjust:100%">
+<body id="body" style="margin:0;padding:0;background:#eaf2ee;-webkit-text-size-adjust:100%">
 <div style="display:none;max-height:0;overflow:hidden;opacity:0;color:transparent">{{PREHEADER}}</div>
 <table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0" style="background:#eaf2ee">
 <tr><td align="center" style="padding:24px 12px">

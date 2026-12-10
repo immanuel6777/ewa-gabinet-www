@@ -83,7 +83,7 @@ function bon_mail_tresc(array $k, array $bony): array {
         '<p>Dzień dobry,</p><p>' . $e($wstep) . '</p>'
         . '<table style="border-collapse:collapse;margin:8px 0 16px">' . $wiersze . '</table>'
         . '<ul style="padding-left:20px;color:#3E6863">' . implode('', array_map(static fn($z) => '<li>' . $e($z) . '</li>', $zasady)) . '</ul>'
-        . '<p style="color:#3E6863">Pełne zasady bonu: <a href="' . $e(BON_REGULAMIN) . '" style="color:#17504B">regulamin bonów</a></p>');
+        . '<p style="color:#3E6863">Pełne zasady bonu: <a href="' . $e(BON_REGULAMIN) . '" style="color:#17504B;text-decoration:underline">regulamin bonów</a></p>');
     // wpis 22:47: szablon frontu (mail-bon.tpl, #101) za przełącznikiem mail_szablon_html; ten sam HTML dla Mailjet i SMTP OVH.
     // Brak pliku albo niewypełniony znacznik → zostaje HTML wyżej (mail zawsze wychodzi).
     if (!empty($k['mail_szablon_html'])) {
