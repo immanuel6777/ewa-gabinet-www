@@ -482,12 +482,18 @@ const FORMULARZE_DOF_POLA = [
     'wielkosc_pracodawcy' => ['mikro', 'wieksza', 'nie_wiem'],
     'pracodawca_zlozy_wniosek' => ['tak', 'nie', 'nie_wiem'],
     'dzialalnosc' => ['tak_ponad_6_mies', 'tak_krocej', 'nie'],
-    'powiazanie_z_realizatorem' => ['tak', 'nie', 'nie_wiem'],
     'wsparcie_3_lata' => ['tak', 'nie', 'nie_wiem'],
     'plan_pracy' => ['tak', 'nie', 'nie_wiem'],
 ];
 // `obowiazkowe: true` w pytania.yaml (bez `usluga`, której na stronie nie ma)
-const FORMULARZE_DOF_OBOWIAZKOWE = ['zwiazek_z_lodzkim', 'wiek', 'urzad_pracy', 'zatrudnienie', 'dzialalnosc', 'powiazanie_z_realizatorem'];
+// bez `powiazanie_z_realizatorem` (Bartek 16.12: pytanie usunięte z formularza – fakt zna gabinet, linia do uzupełnienia w bloku YAML)
+const FORMULARZE_DOF_OBOWIAZKOWE = ['zwiazek_z_lodzkim', 'wiek', 'urzad_pracy', 'zatrudnienie', 'dzialalnosc'];
+// fakty, które zna gabinet, nie kandydatka (sesja dofinansowań 16.12): na końcu bloku YAML jako komentarze – silnik je pomija,
+// Bartek wpisuje tak/nie i zdejmuje „# ” przed wklejeniem bloku sesji dofinansowań
+const FORMULARZE_DOF_OD_GABINETU = [
+    '# powiazanie_z_realizatorem: ?   # uzupełnia gabinet: praca u Ewy, rodzina, udziały (tak/nie)',
+    '# praca_u_ewy_po_stazu: ?   # uzupełnia gabinet (tak/nie)',
+];
 // `pokaz_gdy` z pytania.yaml: odpowiedź liczy się tylko, gdy pole-warunek ma jedną z wartości (bez JS widać wszystkie pytania,
 // a z JS można odpowiedzieć i potem zmienić zdanie) – inaczej pole jest puste i nie trafia do bloku YAML
 const FORMULARZE_DOF_WARUNKI = [
@@ -518,14 +524,15 @@ function formularze_dofinansowanie_bledy(array $odpowiedzi): array {
     return $b;
 }
 
-/** Blok YAML dla silnika dofinansowań: `usluga` + odpowiedzi `pole: wartosc` (bez cudzysłowów, jak w pytania.yaml); puste pomija. Bez e-maila. */
+/** Blok YAML dla silnika dofinansowań: `usluga` + odpowiedzi `pole: wartosc` (bez cudzysłowów, jak w pytania.yaml); puste pomija; na końcu
+ *  komentarze do uzupełnienia przez gabinet (FORMULARZE_DOF_OD_GABINETU). Bez e-maila. */
 function formularze_dofinansowanie_yaml(array $odpowiedzi): string {
     $linie = ['usluga: ' . FORMULARZE_DOF_USLUGA];
     foreach (array_keys(FORMULARZE_DOF_POLA) as $pole) {
         $v = (string)($odpowiedzi[$pole] ?? '');
         if ($v !== '' && in_array($v, FORMULARZE_DOF_POLA[$pole], true)) $linie[] = $pole . ': ' . $v;
     }
-    return implode("\n", $linie) . "\n";
+    return implode("\n", [...$linie, ...FORMULARZE_DOF_OD_GABINETU]) . "\n";
 }
 
 /** Słownik z buildu (lib/staz.json → klucz `dofinansowanie` ← src/data/staz-dofinansowanie.ts): pole → ['pytanie', 'opcje' => [wartość → tekst]]. */
