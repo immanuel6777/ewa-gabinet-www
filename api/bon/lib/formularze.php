@@ -1,6 +1,6 @@
 <?php
 // Formularze strony (#433, Backend 2, 2026-11-28): konfig formularzy i powiadomienie o zgłoszeniu tą samą drogą co maile bonów.
-// Woła je public/api/zgloszenie-staz.php. Katalog lib/ jest zablokowany dla przeglądarki (.htaccess produkcji).
+// Woła je public/api/zgloszenie-staz.php i public/api/staz-dofinansowanie.php (drugi krok, 16.12). Katalog lib/ jest zablokowany dla przeglądarki (.htaccess produkcji).
 //
 // Konfig: <katalog domowy>/konfig/formularze.php (Bartek 28.11), a do końca okresu przejściowego także stara nazwa
 // konfig/staz.php. Wzór: plan/konfig-formularze.przyklad.php. Testy podają ścieżkę zmienną STAZ_KONFIG.
@@ -359,8 +359,17 @@ function formularze_staz_potwierdzenie(array $d, ?string $link, ?array $slownik 
         ['Twoje zgłoszenie na staż podologiczny w ' . BON_MARKA['miejsc'] . ' w Pabianicach dotarło do nas.', null],
         [$terminTekst, null],
         [$obietnica . ' Porozmawiamy o Twoim doświadczeniu, terminie i dofinansowaniu.', null],
-        [$pytanie, null],
     ];
+    // drugi krok (16.12): link do nieobowiązkowych pytań o dofinansowanie, BEZ adresu odbiorcy w linku (przegląd #728, decyzja
+    // Maszynisty 16.12): adres odbiorcy w adresie strony to znany sygnał phishingu dla filtrów poczty, a ten mail to jedyny ślad
+    // zgłoszenia u kandydatki. Kandydatka wpisuje e-mail sama (autouzupełnianie). Strona nadal rozumie #email= (motion.ts) – np. link w SMS-ie.
+    $email = trim((string)($d['email'] ?? ''));
+    if (filter_var($email, FILTER_VALIDATE_EMAIL)) {
+        $dof = FORMULARZE_STRONA . FORMULARZE_DOF_STRONA;
+        $wstepDof = 'Jeśli chcesz, odpowiedz na kilka pytań o dofinansowanie (około 2 minut, nieobowiązkowo) – sprawdzimy, czy możesz dostać bon z urzędu pracy albo KFS przez pracodawcę: ';
+        $akapity[] = [rtrim($wstepDof) . "\n{$dof}", $e($wstepDof) . '<a href="' . $e($dof) . '" style="color:#17504B;text-decoration:underline">sprawdź dofinansowanie</a>.'];
+    }
+    $akapity[] = [$pytanie, null];
     if ($zgoda && $link !== null) {
         $wstep = 'W zgłoszeniu jest też zgoda na wiadomości o kolejnych terminach stażu i nowych szkoleniach. Jeśli nie chcesz ich dostawać, ';
         $akapity[] = [$wstep . "wypisz się tutaj:\n{$link}",
@@ -453,4 +462,111 @@ function formularze_strona(string $tytul, string $trescHtml): string {
 function formularze_zapisz_wynik(array $kb, string $formularz, string $zapis, array $wynik, string $etap = 'wysylka'): void {
     bon_zdarzenie($kb, 'formularz-wysylka', ['formularz' => $formularz, 'etap' => $etap, 'zapis' => $zapis,
         'odbiorcow' => count((array)($wynik['wyniki'] ?? [])), 'wyslano' => (bool)($wynik['wyslano'] ?? false), 'wyniki' => (array)($wynik['wyniki'] ?? [])]);
+}
+
+// --- Drugi krok po zgłoszeniu na staż: pytania o dofinansowanie (decyzja koordynatora 16.12.2026; woła je api/staz-dofinansowanie.php) ---
+// Formularz nieobowiązkowy, same wybory + adres e-mail (po nim gabinet łączy odpowiedzi ze zgłoszeniem). Bez potwierdzenia do kandydatki,
+// bez werdyktu i kwot. Mail do gabinetu kończy blok YAML dla silnika dofinansowań (repo sesji dofinansowań: pytania.yaml, uslugi.yaml)
+// – bez danych osobowych (bez e-maila), wartości dokładnie jak w pytania.yaml, pytania pominięte bez klucza.
+
+// id usługi z dofinansowania/uslugi.yaml – silnik przy nieznanym id po cichu przyjmuje „brak usługi” i nie liczy kwoty.
+// NOWY TERMIN STAŻU (src/data/staz.ts → termin.wartosc) = zmienić tu RAZEM z wpisem w uslugi.yaml (test PHP pilnuje końcówki RRRR-MM).
+const FORMULARZE_DOF_USLUGA = 'staz-podologiczny-ewa-2027-02';
+// pole → dozwolone wartości (pytania.yaml, wersja 1), w kolejności pytania.yaml (= kolejność bloku YAML); etykiety: src/data/staz-dofinansowanie.ts
+const FORMULARZE_DOF_POLA = [
+    'zwiazek_z_lodzkim' => ['tak', 'nie'],
+    'powiat' => ['pabianicki', 'lodz', 'lodzki_wschodni', 'zgierski', 'laski', 'zdunskowolski', 'inny_lodzkie', 'poza_lodzkim'],
+    'wiek' => ['ponizej_18', '18_49', '50_plus'],
+    'urzad_pracy' => ['bezrobotny', 'poszukujacy', 'nie'],
+    'zatrudnienie' => ['umowa_o_prace', 'inna_umowa', 'nie'],
+    'wielkosc_pracodawcy' => ['mikro', 'wieksza', 'nie_wiem'],
+    'pracodawca_zlozy_wniosek' => ['tak', 'nie', 'nie_wiem'],
+    'dzialalnosc' => ['tak_ponad_6_mies', 'tak_krocej', 'nie'],
+    'powiazanie_z_realizatorem' => ['tak', 'nie', 'nie_wiem'],
+    'wsparcie_3_lata' => ['tak', 'nie', 'nie_wiem'],
+    'plan_pracy' => ['tak', 'nie', 'nie_wiem'],
+];
+// `obowiazkowe: true` w pytania.yaml (bez `usluga`, której na stronie nie ma)
+const FORMULARZE_DOF_OBOWIAZKOWE = ['zwiazek_z_lodzkim', 'wiek', 'urzad_pracy', 'zatrudnienie', 'dzialalnosc', 'powiazanie_z_realizatorem'];
+// `pokaz_gdy` z pytania.yaml: odpowiedź liczy się tylko, gdy pole-warunek ma jedną z wartości (bez JS widać wszystkie pytania,
+// a z JS można odpowiedzieć i potem zmienić zdanie) – inaczej pole jest puste i nie trafia do bloku YAML
+const FORMULARZE_DOF_WARUNKI = [
+    'wielkosc_pracodawcy' => ['zatrudnienie', ['umowa_o_prace', 'inna_umowa']],
+    'pracodawca_zlozy_wniosek' => ['zatrudnienie', ['umowa_o_prace', 'inna_umowa']],
+    'wsparcie_3_lata' => ['urzad_pracy', ['bezrobotny', 'poszukujacy']],
+    'plan_pracy' => ['urzad_pracy', ['bezrobotny', 'poszukujacy']],
+];
+const FORMULARZE_DOF_STRONA = '/szkolenia-pabianice/staz-dofinansowanie';
+
+/** Odpowiedzi z POST: pole → wartość z listy albo '' (spoza listy, brak, warunek `pokaz_gdy` niespełniony). Kolejność jak FORMULARZE_DOF_POLA. */
+function formularze_dofinansowanie_odpowiedzi(array $post): array {
+    $o = [];
+    foreach (FORMULARZE_DOF_POLA as $pole => $dozwolone) {
+        $v = $post[$pole] ?? '';
+        $o[$pole] = is_string($v) && in_array($v, $dozwolone, true) ? $v : '';
+    }
+    foreach (FORMULARZE_DOF_WARUNKI as $pole => [$warunek, $wartosci]) {
+        if (!in_array($o[$warunek], $wartosci, true)) $o[$pole] = '';
+    }
+    return $o;
+}
+
+/** Brakujące odpowiedzi obowiązkowe → [pole => komunikat] (te same teksty co motion.ts). */
+function formularze_dofinansowanie_bledy(array $odpowiedzi): array {
+    $b = [];
+    foreach (FORMULARZE_DOF_OBOWIAZKOWE as $pole) if (($odpowiedzi[$pole] ?? '') === '') $b[$pole] = 'Zaznacz jedną odpowiedź.';
+    return $b;
+}
+
+/** Blok YAML dla silnika dofinansowań: `usluga` + odpowiedzi `pole: wartosc` (bez cudzysłowów, jak w pytania.yaml); puste pomija. Bez e-maila. */
+function formularze_dofinansowanie_yaml(array $odpowiedzi): string {
+    $linie = ['usluga: ' . FORMULARZE_DOF_USLUGA];
+    foreach (array_keys(FORMULARZE_DOF_POLA) as $pole) {
+        $v = (string)($odpowiedzi[$pole] ?? '');
+        if ($v !== '' && in_array($v, FORMULARZE_DOF_POLA[$pole], true)) $linie[] = $pole . ': ' . $v;
+    }
+    return implode("\n", $linie) . "\n";
+}
+
+/** Słownik z buildu (lib/staz.json → klucz `dofinansowanie` ← src/data/staz-dofinansowanie.ts): pole → ['pytanie', 'opcje' => [wartość → tekst]]. */
+function formularze_dofinansowanie_slownik(?string $plik = null): array {
+    return (array)(formularze_staz_slownik_pelny($plik)['dofinansowanie'] ?? []);
+}
+
+/**
+ * Treść maila do gabinetu: temat stały, pola „pytanie – odpowiedź jak na stronie” (pierwsze: e-mail ze zgłoszenia), przycisk „Odpisz”,
+ * drobny druk techniczny (data, zapis) i na końcu blok dla silnika. HTML: blok w „dalej” (szablon powiadomień gabinetu);
+ * tekst: blok na samym końcu wiadomości. $d = ['email' => …] + odpowiedzi; $zapis: baza | csv | brak; $nr = id wiersza.
+ */
+function formularze_dofinansowanie_tresc(array $d, string $zapis, bool $bezBazy, ?array $slownik = null, ?string $nr = null, ?string $kiedy = null): array {
+    $sl = $slownik ?? formularze_dofinansowanie_slownik();
+    $email = formularze_bez_klamer(trim((string)($d['email'] ?? '')));
+    $pola = [['E-mail ze zgłoszenia', $email]];
+    foreach (array_keys(FORMULARZE_DOF_POLA) as $pole) {
+        $v = (string)($d[$pole] ?? '');
+        if ($v === '') continue;
+        $pola[] = [(string)($sl[$pole]['pytanie'] ?? $pole), (string)($sl[$pole]['opcje'][$v] ?? $v)];
+    }
+    $zapisTekst = match (true) {
+        $zapis === 'baza' => 'baza' . ($nr !== null && $nr !== '' ? ', nr ' . $nr : ''),
+        $zapis === 'csv' && $bezBazy => 'zapis CSV (baza niepodłączona)',
+        $zapis === 'csv' => 'zapis awaryjny CSV (baza nie odpowiedziała)',
+        default => 'brak zapisu – odpowiedzi są tylko w tym mailu',
+    };
+    $yaml = formularze_dofinansowanie_yaml($d);
+    $naglowekYaml = 'Dla silnika dofinansowań (bez danych osobowych):';
+    $dane = [
+        'co' => 'Odpowiedzi o dofinansowanie stażu (drugi krok po zgłoszeniu). Połącz je ze zgłoszeniem po adresie e-mail.',
+        'pola' => $pola,
+        'dalej' => $naglowekYaml . "\n" . rtrim($yaml),
+        'przycisk' => filter_var($email, FILTER_VALIDATE_EMAIL) ? ['Odpisz', 'mailto:' . $email] : null,
+        'drobny' => [['Wysłano', $kiedy ?? (new DateTimeImmutable('now', new DateTimeZone('Europe/Warsaw')))->format('Y-m-d H:i')], ['Zapis', $zapisTekst]],
+    ];
+    $dane['preheader'] = $dane['co'];
+    $bezBloku = ['dalej' => ''] + $dane;
+    $tekst = function_exists('bon_powiadom_tekst') ? bon_powiadom_tekst($bezBloku)
+        : $dane['co'] . "\n\n" . implode("\n", array_map(static fn($p) => $p[0] . ': ' . $p[1], $pola)) . "\n\n"
+          . implode("\n", array_map(static fn($p) => $p[0] . ': ' . $p[1], $dane['drobny'])) . "\n";
+    $tekst .= "\n" . $naglowekYaml . "\n" . $yaml;
+    return ['temat' => 'Staż: odpowiedzi o dofinansowanie', 'tekst' => $tekst, 'dane' => $dane];
 }
