@@ -1,6 +1,6 @@
 # Gabinet Podologiczny EWA
 
-> Gabinet podologiczny w Pabianicach, ul. ks. Piotra Skargi 72, 95-200 Pabianice. Działa od ponad 20 lat. Prowadzi go Ewa Szymczak-Matczak: podolog, absolwentka Academy Podology w Katowicach, certyfikowany instruktor. Szkoli podologów i kosmetyczki. Godziny: Pn 15–19, Wt 11–19, Śr 9–15, Cz–Pt 10–18; sobota–niedziela nieczynne. Wizyty prywatne, bez skierowania (nie NFZ). Rezerwacja online w Booksy lub telefonicznie. Oceny: 5,0 w Google (71 opinii), 5,0 w Booksy (209 opinii).
+> Gabinet podologiczny w Pabianicach, ul. ks. Piotra Skargi 72, 95-200 Pabianice. Działa od ponad 20 lat. Prowadzi go Ewa Szymczak-Matczak: podolog, absolwentka Academy Podology w Katowicach, certyfikowany instruktor. Szkoli podologów i kosmetyczki. Godziny: Pn 15–19, Wt 11–19, Śr 9–15, Cz–Pt 10–18; sobota–niedziela nieczynne. Gabinet nieczynny także: 24, 25, 26 i 31 grudnia 2026 oraz 1, 4, 5 i 6 stycznia 2027. Od stycznia w poniedziałki przyjmujemy od 11:00 do 19:00. Wizyty prywatne, bez skierowania (nie NFZ). Rezerwacja online w Booksy lub telefonicznie. Oceny: 5,0 w Google (71 opinii), 5,0 w Booksy (209 opinii).
 
 ## Kontakt
 - Adres: ul. ks. Piotra Skargi 72, 95-200 Pabianice
@@ -42,8 +42,8 @@ Strona główna to strona podologii: https://www.ewa-gabinet.pl/. Katalog zabieg
   - MYCOSIS – terapia przeciwgrzybicza paznokci, ok. 45 min: 250 zł
   - Kuracja przeciwgrzybicza ACIDUM (4 kolejne zabiegi): od 100 zł
   - Badanie mykologiczne z pobraniem materiału (wysyłka do laboratorium): 50 zł
-- [Laserowa terapia leczenia grzybicy](https://www.ewa-gabinet.pl/zabiegi-pabianice/laserowa-terapia-leczenia-grzybicy): 100 zł, ok. 12 min
-  - Laserowa terapia grzybicy paznokci, 1 zabieg: 100 zł
+- [Laserowa terapia leczenia grzybicy](https://www.ewa-gabinet.pl/zabiegi-pabianice/laserowa-terapia-leczenia-grzybicy): WKRÓTCE – zabieg jeszcze niedostępny w gabinecie (planowana cena 100 zł, ok. 12 min); o termin startu zapytaj telefonicznie
+  - Laserowa terapia grzybicy paznokci, 1 zabieg: planowana cena 100 zł
 - [Usuwanie odcisków](https://www.ewa-gabinet.pl/zabiegi-pabianice/usuwanie-odciskow): 100 zł, ok. 30 min
   - Usuwanie odcisku (1 zmiana) z ortezą zabezpieczającą: 100 zł
   - Opracowanie modzeli i odcisków na całej stopie: 180 zł
@@ -142,4 +142,6 @@ Nie. Codziennie widzimy stopy w różnym stanie i niczego nie oceniamy. Właśni
 - [Cennik](https://www.ewa-gabinet.pl/cennik): pełny cennik
 - [O nas](https://www.ewa-gabinet.pl/o-nas): zespół gabinetu
 - [Kontakt](https://www.ewa-gabinet.pl/kontakt): telefony działów, godziny, mapa
+- [Voucher do podologa](https://www.ewa-gabinet.pl/bony): bon podarunkowy, zakup online
+- [Efekty leczenia](https://www.ewa-gabinet.pl/efekty-leczenia): zdjęcia przed i po zabiegach z gabinetu
 - [Porady podologiczne](https://www.ewa-gabinet.pl/porady)
