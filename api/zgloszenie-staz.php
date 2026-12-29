@@ -106,6 +106,10 @@ $d = [
     'wejscie' => preg_match('#^[a-z0-9._\-]{1,40}(/[a-z0-9._\-]{0,40}){0,3}$#', (string)($_POST['wejscie'] ?? '')) ? (string)$_POST['wejscie'] : '',
 ];
 
+// numer wklejony ze strony albo z Worda ma twarde lub wąskie spacje: przeglądarka je przepuszcza (\s w JS), a \s w PHP bez /u nie –
+// zamieniamy na zwykłe, żeby w bazie i w mailu był czysty numer
+$d['telefon'] = trim(preg_replace('/[\s\p{Z}\x{FEFF}]+/u', ' ', $d['telefon']) ?? $d['telefon']);
+
 // te same reguły i teksty co w motion.ts (formularz stażu); telefon: 9–15 cyfr, poza cyframi tylko spacje + - ( )
 $cyfry = strlen(preg_replace('/\D/', '', $d['telefon']) ?? '');
 $bledy = [];
